@@ -520,6 +520,8 @@ func showView(vc viewContext, arg string) ([]string, error) {
 	switch {
 	case isOwned(linkPath, vc.clauPath):
 		out = append(out, row("linked", "yes → "+contractHome(linkPath)))
+	case !t.Enabled: // link skips it, and its commands can't launch
+		out = append(out, row("linked", "no "+pal.dim+"— "+t.Name+" is disabled"+pal.reset))
 	case !vc.toolInstalled[t.Name]:
 		out = append(out, row("linked", "no "+pal.dim+"— "+t.Command+" not on PATH"+pal.reset))
 	case vc.globalCmds[command]:

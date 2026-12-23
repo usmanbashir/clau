@@ -1110,6 +1110,10 @@ func TestShowViewOtherTools(t *testing.T) {
 	if !strings.Contains(out, "launches  pi --model anthropic/claude-opus-5-5") {
 		t.Errorf("po launches missing:\n%s", out)
 	}
+	// pi is installed, but link skips a disabled tool and po can't launch.
+	if l := lineWith(t, strings.Split(out, "\n"), "  linked "); l != "  linked    no — pi is disabled" {
+		t.Errorf("po linked row = %q, want no — pi is disabled", l)
+	}
 	if notes := noteRows(out); len(notes) != 1 || !strings.Contains(notes[0], "pi is disabled") {
 		t.Errorf("po notes = %q, want pi is disabled", notes)
 	}
