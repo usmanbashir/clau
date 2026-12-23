@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -762,7 +761,7 @@ func cmdInit(args []string) {
 }
 
 type finding struct {
-	Level string // "ok", "warn", "fail"
+	Level string // "ok", "note", "warn", "fail"
 	Msg   string
 }
 
@@ -772,24 +771,16 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 	}
 	var fs []finding
 	fs = append(fs, finding{"ok", fmt.Sprintf("config: %s", configPath())})
-	claude := cfg.Tools["claude"]
-	if _, err := exec.LookPath(claude.Command); err != nil {
-		fs = append(fs, finding{"fail", fmt.Sprintf("exec target %q not found on PATH", claude.Command)})
-	} else {
-		fs = append(fs, finding{"ok", fmt.Sprintf("exec target %q found", claude.Command)})
+	for _, name := range cfg.toolNames() {
+		fs = append(fs, commandFinding(cfg, name, dir, clauPath, goos))
 	}
 	if !dirOnPath(dir) {
 		fs = append(fs, finding{"warn", fmt.Sprintf("link dir %s is not on PATH", dir)})
 	} else {
 		fs = append(fs, finding{"ok", fmt.Sprintf("link dir %s is on PATH", dir)})
 	}
-	bare := claude
-	bare.Profiles = nil
-	grammar := Config{Efforts: cfg.Efforts, Tools: map[string]Tool{"claude": bare}}
-	for _, name := range sortedKeys(claude.Profiles) {
-		if _, found, _ := resolveToken(grammar, "claude", name); found {
-			fs = append(fs, finding{"warn", fmt.Sprintf("profile %q shadows grammar token %q", name, name)})
-		}
+	for _, name := range cfg.toolNames() {
+		fs = append(fs, shadowFindings(cfg, name)...)
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
@@ -820,12 +811,101 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 			}
 		}
 	}
-	for _, name := range linkNames(cfg) {
-		if foreign := foreignInPath(name, dir, clauPath, goos); foreign != "" {
-			fs = append(fs, finding{"warn", fmt.Sprintf("command %s would collide with %s", name, foreign)})
+	// link makes no command whose binary is missing, so none can collide.
+	for _, e := range linkEntries(cfg) {
+		if !onPath(e.Command) {
+			continue
+		}
+		if foreign := foreignInPath(e.Name, dir, clauPath, goos); foreign != "" {
+			fs = append(fs, finding{"warn", fmt.Sprintf("command %s would collide with %s", e.Name, foreign)})
 		}
 	}
 	return fs
+}
+
+// commandFinding reports whether tool's binary can be run. A missing one
+// fails only when a linked command would launch it.
+func commandFinding(cfg Config, tool, dir, clauPath, goos string) finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return finding{"ok", tool + ": disabled"}
+	}
+	if onPath(t.Command) {
+		return finding{"ok", fmt.Sprintf("%s: exec target %q found", tool, t.Command)}
+	}
+	linked := 0
+	for _, e := range linkEntries(cfg) {
+		// A profile with its own binary doesn't launch the tool's.
+		if e.Tool == tool && e.Command == t.Command &&
+			isOwned(filepath.Join(dir, linkFileName(e.Name, goos)), clauPath) {
+			linked++
+		}
+	}
+	missing := fmt.Sprintf("%s: exec target %q not found on PATH", tool, t.Command)
+	switch linked {
+	case 0:
+		return finding{"warn", fmt.Sprintf("%s; set [tools.%s] enabled = false if you don't use it", missing, tool)}
+	case 1:
+		return finding{"fail", missing + ", and 1 linked command launches it"}
+	}
+	return finding{"fail", fmt.Sprintf("%s, and %d linked commands launch it", missing, linked)}
+}
+
+// shadowFindings warns about tool's profiles that take over a grammar
+// token. A disabled tool's commands can't launch, so it gets none.
+func shadowFindings(cfg Config, tool string) []finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return nil
+	}
+	bare := t
+	bare.Profiles = nil
+	grammar := Config{Efforts: cfg.Efforts, Tools: map[string]Tool{tool: bare}}
+	var fs []finding
+	for _, name := range sortedKeys(t.Profiles) {
+		_, found, err := resolveToken(grammar, tool, name)
+		// A tool that takes no efforts has no digit tokens to shadow.
+		if found && (err == nil || t.takesEffort()) {
+			fs = append(fs, finding{"warn", fmt.Sprintf("%sprofile %q shadows grammar token %q", toolLabel(tool), name, name)})
+		}
+	}
+	return fs
+}
+
+// projectDefines lists what an applied project file declares: Claude's
+// letters and profiles, then each other tool's under its name, then the
+// tools only the project defines.
+func projectDefines(path string) []string {
+	decl, err := projectDeclarations(path)
+	if err != nil {
+		return nil
+	}
+	var parts []string
+	tools := Config{Tools: map[string]Tool{}}
+	for name := range decl.Tools {
+		tools.Tools[name] = Tool{}
+	}
+	for _, name := range tools.toolNames() {
+		d := decl.Tools[name]
+		if len(d.Models) > 0 {
+			parts = append(parts, toolLabel(name)+"models: "+strings.Join(sortedKeys(d.Models), ", "))
+		}
+		if len(d.Profiles) > 0 {
+			parts = append(parts, toolLabel(name)+"profiles: "+strings.Join(sortedKeys(d.Profiles), ", "))
+		}
+	}
+	if global, err := loadConfig(configPath()); err == nil {
+		var added []string
+		for _, name := range sortedKeys(decl.Tools) {
+			if _, ok := global.Tools[name]; !ok {
+				added = append(added, name)
+			}
+		}
+		if len(added) > 0 {
+			parts = append(parts, "tools: "+strings.Join(added, ", "))
+		}
+	}
+	return parts
 }
 
 // projectFindings reports the project layer's state for doctor. Nothing
@@ -841,18 +921,8 @@ func projectFindings(st ProjectStatus, store map[string]string, corrupt bool) []
 		fs = append(fs, finding{"ok", "no project config in effect"})
 	case st.Applied:
 		fs = append(fs, finding{"ok", fmt.Sprintf("project config %s trusted and applied", st.Path)})
-		if decl, err := projectDeclarations(st.Path); err == nil {
-			claude := decl.Tools["claude"]
-			var parts []string
-			if len(claude.Models) > 0 {
-				parts = append(parts, "models: "+strings.Join(sortedKeys(claude.Models), ", "))
-			}
-			if len(claude.Profiles) > 0 {
-				parts = append(parts, "profiles: "+strings.Join(sortedKeys(claude.Profiles), ", "))
-			}
-			if len(parts) > 0 {
-				fs = append(fs, finding{"ok", "project layer defines " + strings.Join(parts, "; ")})
-			}
+		if parts := projectDefines(st.Path); len(parts) > 0 {
+			fs = append(fs, finding{"ok", "project layer defines " + strings.Join(parts, "; ")})
 		}
 	case st.Changed:
 		fs = append(fs, finding{"warn", fmt.Sprintf("project config %s changed since it was trusted; launches will fail until `clau trust`", st.Path)})
@@ -883,6 +953,7 @@ func cmdDoctor(args []string) {
 	}
 	findings := doctorFindings(cfg, cfgErr, *dir, clauPath, runtime.GOOS)
 	if cfgErr == nil {
+		findings = append(findings, modelFindings(cfg, probe, onPath)...)
 		if cwd, err := os.Getwd(); err == nil {
 			if _, st, effErr := loadEffectiveConfig(cwd, false); effErr != nil {
 				findings = append(findings, finding{"fail", fmt.Sprintf("project config: %v", effErr)})

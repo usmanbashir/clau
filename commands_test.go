@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,7 +58,11 @@ func TestDoctorFindings(t *testing.T) {
 	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "shadow"}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	fs := doctorFindings(cfg, nil, dir, "/nonexistent/clau", "linux")
+	// An owned link makes the missing claude a FAIL rather than a WARN.
+	if err := writeLink(runtime.GOOS, dir, "co5", "/nonexistent/clau"); err != nil {
+		t.Fatal(err)
+	}
+	fs := doctorFindings(cfg, nil, dir, "/nonexistent/clau", runtime.GOOS)
 	var fails, warns int
 	var text strings.Builder
 	for _, f := range fs {
@@ -151,6 +157,105 @@ func TestDoctorStaleLinksAcrossTools(t *testing.T) {
 	}
 	if msg, ok := got["c"]; ok {
 		t.Errorf("c reported stale: %s", msg)
+	}
+}
+
+func TestDoctorMissingToolWithoutLinksWarns(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	got := findingText(doctorFindings(defaultConfig(), nil, dir, "/nonexistent/clau", runtime.GOOS))
+	if strings.Contains(got, "fail ") {
+		t.Errorf("unexpected fail:\n%s", got)
+	}
+	for _, name := range []string{"claude", "codex", "agy"} {
+		want := fmt.Sprintf("warn %s: exec target %q not found on PATH; set [tools.%s] enabled = false if you don't use it\n", name, name, name)
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestDoctorMissingToolWithLinksFails(t *testing.T) {
+	clauPath := fakeClauBinary(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	cfg := defaultConfig()
+	cfg.Tools["codex"].Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	// A profile with its own binary doesn't launch codex.
+	cfg.Tools["codex"].Profiles["alt"] = Profile{Command: "codex-alt"}
+	for _, name := range []string{"xs4", "xalt"} {
+		if err := writeLink(runtime.GOOS, dir, name, clauPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		got := findingText(doctorFindings(cfg, nil, dir, clauPath, runtime.GOOS))
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	check(`fail codex: exec target "codex" not found on PATH, and 1 linked command launches it`)
+	if err := writeLink(runtime.GOOS, dir, "x", clauPath); err != nil {
+		t.Fatal(err)
+	}
+	check(`fail codex: exec target "codex" not found on PATH, and 2 linked commands launch it`)
+}
+
+func TestDoctorDisabledTool(t *testing.T) {
+	cfg := defaultConfig()
+	codex := cfg.Tools["codex"]
+	codex.Enabled = false
+	cfg.Tools["codex"] = codex
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	got := findingText(doctorFindings(cfg, nil, dir, "/nonexistent/clau", runtime.GOOS))
+	if !strings.Contains(got, "ok codex: disabled\n") {
+		t.Errorf("missing disabled line:\n%s", got)
+	}
+}
+
+// Shadow warnings name the tool, except for claude; a tool that takes no
+// efforts has no digit tokens to shadow.
+func TestDoctorShadowWarningsPerTool(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "shadow"}
+	cfg.Tools["codex"].Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	cfg.Tools["codex"].Profiles["s4"] = Profile{Model: "shadow"}
+	cfg.Tools["kiro"] = Tool{Name: "kiro", Kind: kindFlag, Prefix: "k", Command: "kiro", Enabled: true,
+		ModelFlag: []string{"--model"}, Models: map[string]ModelSpec{"o": {Model: "m", Efforts: true}},
+		Profiles: map[string]Profile{"o5": {}}}
+	var got []string
+	for _, f := range doctorFindings(cfg, nil, t.TempDir(), "/nonexistent/clau", runtime.GOOS) {
+		if strings.Contains(f.Msg, "shadows grammar token") {
+			got = append(got, f.Msg)
+		}
+	}
+	want := []string{`profile "o5" shadows grammar token "o5"`, `codex profile "s4" shadows grammar token "s4"`}
+	if !slices.Equal(got, want) {
+		t.Errorf("shadow warnings = %q, want %q", got, want)
+	}
+}
+
+func TestDoctorCollisionsOnlyForInstalledTools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exec bit test")
+	}
+	cfg := defaultConfig()
+	cfg.Tools["codex"].Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	for _, name := range []string{"claude", "co5", "xs4"} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := findingText(doctorFindings(cfg, nil, t.TempDir(), "/nonexistent/clau", runtime.GOOS))
+	if !strings.Contains(got, "command co5 would collide") {
+		t.Errorf("missing claude collision:\n%s", got)
+	}
+	if strings.Contains(got, "command xs4 would collide") {
+		t.Errorf("collision reported for uninstalled codex:\n%s", got)
 	}
 }
 
@@ -330,15 +435,16 @@ func TestProjectFindingsListsDeclarations(t *testing.T) {
 }
 
 // Both spellings of Claude's tables read the same; other tools' tables
-// aren't part of this finding.
+// follow them.
 func TestProjectFindingsDeclarationSpellings(t *testing.T) {
-	for _, body := range []string{
-		"[models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[profiles.deploy]\nflags=[\"-p\"]\n",
-		"[tools.claude.models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[tools.claude.profiles.deploy]\nflags=[\"-p\"]\n" +
-			"[tools.codex.models]\ns = \"gpt-6.2-sol\"\n",
+	const claudeWant = "ok project layer defines models: g, k; profiles: deploy"
+	for _, c := range []struct{ body, want string }{
+		{"[models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[profiles.deploy]\nflags=[\"-p\"]\n", claudeWant},
+		{"[tools.claude.models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[tools.claude.profiles.deploy]\nflags=[\"-p\"]\n" +
+			"[tools.codex.models]\ns = \"gpt-6.2-sol\"\n", claudeWant + "; codex models: s"},
 	} {
 		p := filepath.Join(t.TempDir(), ".clau.toml")
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(c.body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		var got []string
@@ -347,9 +453,24 @@ func TestProjectFindingsDeclarationSpellings(t *testing.T) {
 				got = append(got, f.Level+" "+f.Msg)
 			}
 		}
-		if want := "ok project layer defines models: g, k; profiles: deploy"; len(got) != 1 || got[0] != want {
-			t.Errorf("%q: findings = %q, want [%q]", body, got, want)
+		if len(got) != 1 || got[0] != c.want {
+			t.Errorf("%q: findings = %q, want [%q]", c.body, got, c.want)
 		}
+	}
+}
+
+func TestProjectFindingsPerToolDeclarations(t *testing.T) {
+	t.Setenv("CLAU_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
+	p := filepath.Join(t.TempDir(), ".clau.toml")
+	body := "[models]\ng = \"glm-5.2\"\n[tools.codex.models]\ns = \"gpt-6.2-sol\"\n[tools.codex.profiles.rev]\n" +
+		"[tools.kiro]\nprefix = \"k\"\nmodel_flag = \"--model\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := findingText(projectFindings(ProjectStatus{Path: p, Trusted: true, Applied: true}, nil, false))
+	want := "ok project layer defines models: g; codex models: s; codex profiles: rev; tools: kiro\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
 	}
 }
 
