@@ -365,28 +365,30 @@ func cmdVersion() {
 }
 func cmdHelp() { fmt.Print(helpText) }
 
-const helpText = `clau — launch Claude Code pre-configured in one word
+const helpText = `clau — launch your coding agent pre-configured in one word
 
 Usage:
-  clau <token> [claude args...]    launch via shortcut token (same as c <token>)
-  c [<token>] [claude args...]     launch; unknown first arg passes through
-  c<token> [claude args...]        launch via generated shortcut command
-  c -- [claude args...]            force raw passthrough
+  clau <token> [args...]           launch a Claude token (o5) or any command (xs4)
+  <p> [<token>] [args...]          launch tool <p> (c claude, x codex, a agy, or
+                                   your own); an unknown first arg passes through
+  <p><token> [args...]             launch via a generated command (co5, xs4, a2)
+  <p> -- [args...]                 force raw passthrough
 
 Management (clau only):
-  clau link [--dir DIR] [--force]  sync shortcut commands (symlinks/shims)
+  clau link [--dir DIR] [--force]  sync commands for every installed tool
   clau unlink [--dir DIR]          remove clau-owned commands
-  clau list [--tokens] [--dir DIR] every shortcut at a glance, grouped
+  clau list [--tokens [--tool NAME]] [--dir DIR]
+                                   every shortcut at a glance, grouped by tool
   clau show <token> [--dir DIR]    everything about one shortcut
   clau run <token> [args...]       explicit launcher (errors on unknown token)
   clau init [--force] [--print]    write (or print) a starter config
   clau trust [--show]              allow (or print) the project .clau.toml
   clau untrust                     revoke trust for the project config
-  clau doctor [--dir DIR]          check config, claude, PATH, links
+  clau doctor [--dir DIR]          check config, tools, PATH, links
   clau completions <shell>         fish|zsh|bash completion script
   clau version | help
 
-Config: $CLAU_CONFIG or ~/.config/clau/config.toml ([models], [bases] + [profiles])
+Config: $CLAU_CONFIG or ~/.config/clau/config.toml ([models], [profiles], [tools.*])
 Per-project: nearest .clau.toml once allowed via clau trust (CLAU_NO_PROJECT=1 skips)
 Project: https://github.com/usmanbashir/clau
 `

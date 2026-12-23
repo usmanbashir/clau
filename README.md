@@ -7,18 +7,22 @@
 [![CI](https://github.com/usmanbashir/clau/actions/workflows/ci.yml/badge.svg)](https://github.com/usmanbashir/clau/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/usmanbashir/clau)](https://github.com/usmanbashir/clau/releases)
 
-Every task wants [Claude Code](https://code.claude.com) launched
-differently — Opus at max effort for the hard bug, cheap Sonnet for a
-quick question, your code-review setup for PRs. That's a long flag
-incantation or another trip through the `/model` picker, every single
-time.
+Launch your coding agent pre-configured in one word. Every task wants
+it launched differently — the top model at max effort for the hard
+bug, a cheap one for a quick question, your code-review setup for PRs.
+That's a long flag incantation or another trip through the model
+picker, every single time.
 
-clau makes the choice the command name:
+clau makes the choice the command name, for
+[Claude Code](https://code.claude.com),
+[Codex](https://github.com/openai/codex),
+[Antigravity](https://antigravity.google)'s `agy`, and any agent CLI
+that takes a model flag:
 
     co5                  # claude --model opus --effort max
-    cs1                  # sonnet on the cheap
+    xs4                  # codex on your s model at xhigh effort
+    an2                  # agy on your n model at medium effort
     crev                 # your code-review persona: model + effort + flags
-    c s3 "explain this"  # same grammar, argument style
     c "fix this bug"     # unknown token? passes straight through
 
 ![Demo: co5 launches Opus at max effort; the grouped clau list; clau show details one shortcut](docs/demo.gif)
@@ -33,38 +37,124 @@ Prebuilt archives for six platforms are on the
 
 ## Quick start
 
-    clau link            # generate shortcut commands in ~/.local/bin
-    co5                  # you're in Opus at max effort
+    clau link            # generate commands in ~/.local/bin for every installed agent
+    co5                  # you're in Claude Code on Opus at max effort
+    x4                   # or in Codex on its default model at xhigh
 
-Zero config needed — the built-in letters below work out of the box.
-If a shortcut isn't found, run `clau doctor` — it checks your config,
-PATH, collisions, and links, and says what to fix.
+Zero config needed — Claude Code's built-in letters and every tool's
+digit-only commands (`c4`, `x4`, `a2`) work out of the box.
+`clau link` skips any tool or profile whose binary isn't on PATH, and
+keeps the links it already made, so a Codex-only machine gets just the
+`x…` commands and a script run with a short PATH can't wipe your
+links. If a shortcut isn't found, run `clau doctor` — it checks your
+config, every tool, PATH, collisions, and links, and says what to fix.
 
 ## The grammar
 
-`<letter><digit>`: the letter picks a model from `[models]` in your
-config, the digit 1–5 picks effort low/medium/high/xhigh/max. Letter
-alone = model only. Built-in letters: `o` opus, `s` sonnet, `f` fable,
-`h` haiku. The digit ladder is itself config: an `[efforts]` table
-remaps digits `1`–`9` to `--effort` values, replacing the default
-five.
+`<tool><letter><digit>`. A tool letter goes in front: `c` Claude
+Code, `x` Codex, `a` agy. The next letter picks a model from that
+tool's letters in your config, and the digit 1–5 picks effort
+low/medium/high/xhigh/max. Letter alone = model only. Digit alone =
+the tool's own default model at that effort: `c4`, `x4`. Claude Code
+has built-in letters: `o` opus, `s` sonnet, `f` fable, `h` haiku. The
+digit ladder is itself config: an `[efforts]` table remaps digits
+`1`–`9` to effort values, replacing the default five for every tool.
 
-Add a model in one line — `g = "glm-5.2"` — and `g`, `g1`…`g5` all
-resolve (re-run `clau link` and the commands `cg`, `cg1`…`cg5` exist
-too). A model without effort support opts out with the table form —
+Codex and agy ship no letters. Their model IDs change every few weeks
+and depend on your plan, and a stale built-in letter would quietly
+launch an older model. `clau init` seeds Codex letters from Codex's
+own model list; for agy, pick slugs from `agy models`.
+
+Add a model in one line — `g = "glm-5.2"` under `[models]` — and `g`,
+`g1`…`g5` all resolve (re-run `clau link` and the commands `cg`,
+`cg1`…`cg5` exist too). Another tool's letters go under its table:
+`s = "gpt-6.2-sol"` in `[tools.codex.models]` gives `xs`, `xs1`…`xs5`.
+A model without effort support opts out with the table form —
 `k = { model = "kimi", efforts = false }` — and clau rejects its
-digits instead of letting Claude Code drop the effort silently. One
-line is enough when your backend serves the model; to aim a shortcut
-at a different backend, use a profile — see
+digits instead of letting the tool drop the effort silently. One line
+is enough when your backend serves the model; to aim a shortcut at a
+different backend, use a profile — see
 [Other backends](#other-backends).
+
+The tool letter alone is a launcher too: `x s4 "explain this"` is
+`xs4 "explain this"`, and an unknown first argument passes straight
+through, as in `c "fix this bug"`. `clau` itself takes any command
+name, linked or not (`clau xs4`), and `clau o5` still means Claude
+Code's `o5`.
+
+## Tools
+
+clau ships three tools, each a `[tools.<name>]` table you can tune:
+
+- **Claude Code** (`claude`, prefix `c`) runs
+  `claude --model <id> --effort <level>`.
+- **Codex** (`codex`, prefix `x`) runs
+  `codex -m <id> -c model_reasoning_effort=<level>`. Codex has no
+  effort flag, so clau sets the config key, which Codex marks
+  deprecated and warns about on launch. Codex also runs an effort its
+  model doesn't support at the model's default, without a word;
+  `clau doctor` checks your letters against Codex's model list and
+  flags those.
+- **Antigravity** (`agy`, prefix `a`) runs
+  `agy --model <slug> --effort <level>`. agy takes a prompt only
+  through `-i` or `-p` and rejects a bare one, so it's
+  `a n2 -i "explain this"`. An effort a model lacks makes agy fall back
+  to its saved default model; `clau doctor` flags letters whose effort
+  variants `agy models` doesn't list (that needs agy signed in).
+
+Every key is optional for the built-ins:
+
+```toml
+[tools.codex]
+command = "codex"              # the binary to exec
+prefix = "x"                   # one lowercase letter, unique across tools
+default_model = "gpt-6.2-sol"  # what digit-only commands like x4 launch
+
+[tools.codex.models]           # same forms as [models]
+s = "gpt-6.2-sol"
+l = "gpt-6-luna"
+```
+
+A `[tools.codex.efforts]` table replaces the shared `[efforts]` ladder
+for Codex alone.
+
+Any other agent CLI that takes a model flag is a few lines:
+
+```toml
+[tools.pi]
+prefix = "p"                 # required for your own tools
+model_flag = "--model"       # required
+effort_flag = "--thinking"   # optional; without it the tool takes no digits
+#command = "pi"              # default: the tool's name
+#args = ["chat"]             # leading args, for CLIs like hermes or kiro-cli
+
+[tools.pi.models]
+o = "anthropic/claude-opus-5-5"
+```
+
+`po3` runs `pi --model anthropic/claude-opus-5-5 --thinking high`. A
+flag given as an array (`["--model", "-m"]`) lists every spelling:
+clau emits the first and recognizes all of them when you pass your
+own. agy's flags can be set the same way, should agy rename one before
+clau catches up; Claude Code's and Codex's can't.
+
+`enabled = false` turns any tool off, built-ins included: `clau link`
+removes its commands and `clau list` shows it as one dim line.
+
+A shell alias or function named `x` or `a` shadows clau's command of
+that name.
+
+OpenCode is waiting on upstream: its full-screen mode can't take a
+model at launch yet.
 
 ## Profiles
 
 Named shortcuts that carry flags and environment — the two things a
-`[models]` letter can't hold. The name is the whole token (no effort
-digits; pin `effort` here or pass `--effort` at launch), and a
+model letter can't hold. The name is the whole token (no effort
+digits; pin `effort` here or pass an effort flag at launch), and a
 profile can also name the `claude` binary it should exec — a
-wrapper, a fork, a pinned version. Four directions:
+wrapper, a fork, a pinned version. Top-level `[profiles]` are Claude
+Code's. Four directions:
 
 ```toml
 [profiles.rev]           # persona
@@ -83,16 +173,30 @@ env = { ANTHROPIC_BASE_URL = "https://gateway.corp.example" }
 flags = ["--bare", "--strict-mcp-config"]
 ```
 
+Other tools keep their profiles under their own table, so a Claude
+`rev` and a Codex `rev` live side by side as `crev` and `xrev`. They
+name their binary with `command`:
+
+```toml
+[tools.codex.profiles.rev]   # xrev
+model = "gpt-6.2-sol"
+effort = "high"
+flags = ["-s", "read-only"]
+```
+
 Your own flags always win: `crev --model sonnet` runs the rev profile
-on Sonnet. `c -- anything` skips resolution entirely.
+on Sonnet. clau leaves out its own model or effort flag when you pass
+one, which Codex needs, since it rejects a repeated `-m`:
+`xrev -m gpt-6-luna` just works. `c -- anything` (or `x --`, `a --`)
+skips resolution entirely.
 
 When several profiles share flags or environment — five local models
 on one backend, say — put the shared parts in a base and point each
-profile at it with `extends`. A base is never a command itself.
-`env` merges per key, `flags` concatenate (base's first), and
-`model`, `effort`, and `claude` fill in only where the profile
-leaves them unset: change the host once and every profile built on
-it follows. The worked example is in
+profile at it with `extends`. A base is never a command itself, and
+any tool's profile can extend one. `env` merges per key, `flags`
+concatenate (base's first), and `model`, `effort`, and the binary
+fill in only where the profile leaves them unset: change the host
+once and every profile built on it follows. The worked example is in
 [Other backends](#other-backends), backend sharing being the
 motivating case.
 
@@ -136,12 +240,34 @@ name, served by whatever backend your environment already points at.
 (Which is why, behind a LiteLLM router fronting many models, one
 `[models]` line per model really is the whole job.)
 
+Codex and agy switch backends the same way, with a profile's flags and
+env:
+
+```toml
+[tools.codex.profiles.local]   # xlocal: Codex on a local Ollama model
+model = "gemma4:12b"
+flags = ["--oss", "--local-provider", "ollama"]
+
+[tools.agy.profiles.key]       # akey: agy on a Gemini API key, not your sign-in
+env = { GEMINI_API_KEY = "…" }
+flags = ["--settings", "{\"modelProvider\":\"gemini\"}"]
+```
+
+Codex's `--local-provider` also takes `lmstudio`. Any other Codex
+backend lives in Codex's own config, which clau never edits; a profile
+can still pick one of your Codex config profiles with
+`flags = ["-p", "work"]`. agy's `--settings` applies to that session
+only and is never saved.
+
 ## Per-project config
 
 A repo can carry its own `.clau.toml` — same format — and clau layers
 it over your global config when you launch from inside the project:
 `[models]` merge per key, a project profile, base, or `[efforts]`
-table replaces its global namesake wholesale. A project profile may
+table replaces its global namesake wholesale, and `[tools.*]` tables
+follow the same rules per tool. A project file can't change the prefix
+of a built-in or global tool, and a tool only the project defines is
+never linked (reach it with `clau <command>`). A project profile may
 extend a global base, but inheritance resolves when each file is
 read — overriding a base in a project file only affects profiles
 that file itself declares. Commit the file and the whole team shares
@@ -180,39 +306,63 @@ idea works without fish — or any shell config at all:
 
 `$CLAU_CONFIG` or `${XDG_CONFIG_HOME:-~/.config}/clau/config.toml`.
 Missing file = defaults. A top-level `claude = "..."` names the
-binary every shortcut execs (default: `claude` on PATH; a profile or
-base can override it per shortcut). `[models]` entries merge over
-the built-in letters, profiles and bases are all yours (none are
-built in), and a non-empty `[efforts]` table replaces the digit
-ladder wholesale. `clau init` writes a fully commented reference
-config.
+binary every Claude Code shortcut execs (default: `claude` on PATH; a
+profile or base can override it per shortcut). `[models]` entries
+merge over the built-in letters, profiles and bases are all yours
+(none are built in), and a non-empty `[efforts]` table replaces the
+digit ladder wholesale, for every tool.
+
+Each `[tools.<name>]` table takes `command`, `prefix`, `enabled` and
+`default_model`, plus `models`, `efforts` and `profiles` sub-tables.
+Your own tools also take `model_flag`, `effort_flag` and `args`.
+Top-level `claude`, `[models]` and `[profiles]` are aliases for
+`[tools.claude]`'s `command`, `models` and `profiles`; use one
+spelling per file. Unknown keys are an error, so a typo never passes
+silently.
+
+`clau init` writes a fully commented reference config, with Codex
+letters seeded from Codex's model list when Codex is installed (the
+account's live list from `codex debug models`, else the one built into
+Codex). `clau init --print` writes it to stdout instead, so you can
+copy new sections into a config you already have.
 
 ## Commands
 
-    clau <token> [args...]            launch a shortcut (same as c <token>)
-    clau link [--dir DIR] [--force]   sync shortcut commands (symlinks; .cmd shims on Windows)
+    clau <token> [args...]            launch a Claude token (o5) or any command (xs4)
+    clau link [--dir DIR] [--force]   sync commands for every installed tool (symlinks; .cmd shims on Windows)
     clau unlink [--dir DIR]           remove everything clau created
-    clau list [--tokens] [--dir DIR]  every shortcut at a glance, grouped
-    clau show <token> [--dir DIR]     everything about one shortcut
-    clau run <token> [args...]        explicit launcher (errors on unknown token)
-    clau init [--force]               write a starter config
+    clau list [--tokens [--tool NAME]] [--dir DIR]
+                                      every shortcut at a glance, grouped by tool
+    clau show <token or command> [--dir DIR]
+                                      everything about one shortcut, and the exact command it runs
+    clau run <token> [args...]        the same launch, but errors on an unknown token
+    clau init [--force] [--print]     write (or print) a starter config
     clau trust [--show]               allow (or print) the project .clau.toml
     clau untrust                      revoke that trust
-    clau doctor [--dir DIR]           config, PATH, collisions, stale links
+    clau doctor [--dir DIR]           config, tools, PATH, collisions, stale links
     clau completions fish|zsh|bash    tab completion
     clau version | help               version and license / command help
 
+`clau list --tokens` prints Claude Code's tokens; add `--tool codex`
+(or any tool's name) for another tool's.
+
 For fish, persist completions with
 `clau completions fish > ~/.config/fish/conf.d/clau.fish` (`conf.d`,
-not `completions/` — the file registers both `clau` and `c`).
+not `completions/` — the file registers `clau` plus every installed
+tool's prefix, not just `c`). The prefixes are read from your config
+when the script is generated, so regenerate a saved script after
+adding a tool or changing a prefix.
 
 ## How it works
 
 clau is strictly a launcher. It reads argv[0] to know which shortcut
 you called, resolves it against your config, sets flags and env, and
-execs claude — no wrapper process, no runtime, no telemetry, nothing
+execs the tool — no wrapper process, no runtime, no telemetry, nothing
 between you and your session. (On Windows, where exec doesn't exist,
-it spawns and waits instead.)
+it spawns and waits instead.) A launch runs nothing before that exec,
+and clau never reads or writes a tool's own config. Only `clau doctor`
+(Codex and agy) and `clau init` (Codex) run a tool, to read its model
+list.
 
 ## License
 

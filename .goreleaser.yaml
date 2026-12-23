@@ -30,7 +30,7 @@ homebrew_casks:
       name: homebrew-tap
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"
     homepage: https://github.com/usmanbashir/clau
-    description: Launch Claude Code pre-configured in one word
+    description: Launch your coding agent pre-configured in one word
     hooks:
       post:
         install_steps: |
