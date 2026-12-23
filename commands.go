@@ -55,6 +55,9 @@ func tokensOf(cfg Config, tool string) []string {
 	var tokens []string
 	t := cfg.Tools[tool]
 	digits := sortedKeys(cfg.ladder(tool))
+	if t.takesEffort() {
+		tokens = append(tokens, digits...)
+	}
 	for letter, spec := range t.Models {
 		tokens = append(tokens, letter)
 		if spec.Efforts {
@@ -370,6 +373,13 @@ func kindLine(vc viewContext, token string) string {
 	}
 	d := string(token[len(token)-1])
 	letter := token[:len(token)-1]
+	if letter == "" {
+		model := claude.Name + "'s default model"
+		if claude.DefaultModel != "" {
+			model = claude.DefaultModel + " (default_model)"
+		}
+		return fmt.Sprintf("digit alone: %s + %s (effort %s)", model, d, cfg.ladder("claude")[d])
+	}
 	return fmt.Sprintf("grammar: %s (%s) + %s (effort %s)",
 		letter, claude.Models[letter].Model, d, cfg.ladder("claude")[d])
 }

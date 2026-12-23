@@ -162,3 +162,56 @@ func TestBuildLaunchAppliesProfileEnv(t *testing.T) {
 		t.Errorf("overlay missing from %d env entries", len(l.Env))
 	}
 }
+
+func TestUserFlagWins(t *testing.T) {
+	cfg := testConfig()
+	cfg.Tools["claude"].Profiles["pinned"] = Profile{Model: "opus", Flags: []string{"--model", "x"}}
+	delete(cfg.Tools["claude"].Profiles, "o5") // testConfig shadows o5; these cases want the grammar's
+	cases := []struct {
+		token       string
+		extra, want []string
+	}{
+		{"o5", []string{"--model", "sonnet"}, []string{"--effort", "max", "--model", "sonnet"}},
+		{"o5", []string{"--model=sonnet", "hi"}, []string{"--effort", "max", "--model=sonnet", "hi"}},
+		{"o5", []string{"--effort", "low"}, []string{"--model", "opus", "--effort", "low"}},
+		{"o5", []string{"--effort=low", "--model", "x"}, []string{"--effort=low", "--model", "x"}},
+		{"o5", []string{"explain --model"}, []string{"--model", "opus", "--effort", "max", "explain --model"}},
+		{"o5", []string{"--", "--model", "x"}, []string{"--model", "opus", "--effort", "max", "--", "--model", "x"}},
+		{"rev", []string{"--effort", "low"}, []string{"--model", "opus", "--append-system-prompt", "Review code.", "--effort", "low"}},
+		{"pinned", nil, []string{"--model", "opus", "--model", "x"}}, // profile flags aren't scanned
+	}
+	for _, c := range cases {
+		res, found, err := resolveToken(cfg, "claude", c.token)
+		if err != nil || !found {
+			t.Fatalf("%s: found=%v err=%v", c.token, found, err)
+		}
+		if _, args := launchArgv(cfg, res, c.extra); !reflect.DeepEqual(args, c.want) {
+			t.Errorf("%s %q = %q, want %q", c.token, c.extra, args, c.want)
+		}
+	}
+}
+
+func TestResolveDigitOnly(t *testing.T) {
+	cfg := defaultConfig()
+	res, found, err := resolveToken(cfg, "claude", "4")
+	if err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	if res.Model != "" || res.Effort != "xhigh" {
+		t.Errorf("res = %+v", res)
+	}
+	if got := argvOf(cfg, res); !reflect.DeepEqual(got, []string{"--effort", "xhigh"}) {
+		t.Errorf("argv = %q", got)
+	}
+	if _, found, err := resolveToken(cfg, "claude", "9"); found || err != nil {
+		t.Errorf("9: found=%v err=%v", found, err)
+	}
+
+	cl := cfg.Tools["claude"]
+	cl.DefaultModel = "opus"
+	cfg.Tools["claude"] = cl
+	res, _, _ = resolveToken(cfg, "claude", "4")
+	if got := argvOf(cfg, res); !reflect.DeepEqual(got, []string{"--model", "opus", "--effort", "xhigh"}) {
+		t.Errorf("with default_model: argv = %q", got)
+	}
+}

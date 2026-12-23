@@ -12,6 +12,11 @@ func linkNames(cfg Config) []string {
 	names := []string{"c"}
 	claude := cfg.Tools["claude"]
 	digits := sortedKeys(cfg.ladder("claude"))
+	if claude.takesEffort() {
+		for _, d := range digits {
+			names = append(names, "c"+d)
+		}
+	}
 	for letter, spec := range claude.Models {
 		names = append(names, "c"+letter)
 		if spec.Efforts {

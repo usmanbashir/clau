@@ -16,7 +16,8 @@ type TokenResolution struct {
 }
 
 // resolveToken maps a token to one of tool's shortcuts. Exact
-// profile-name match wins over the grammar. found=false means the token
+// profile-name match wins over the grammar. A ladder digit on its own is
+// that effort with the tool's default model. found=false means the token
 // is not a shortcut; err is non-nil only for a matched-but-invalid token.
 func resolveToken(cfg Config, tool, token string) (TokenResolution, bool, error) {
 	t, ok := cfg.Tools[tool]
@@ -33,6 +34,9 @@ func resolveToken(cfg Config, tool, token string) (TokenResolution, bool, error)
 	if last >= '0' && last <= '9' {
 		level, inLadder := cfg.ladder(tool)[string(last)]
 		rest := token[:len(token)-1]
+		if rest == "" && inLadder && t.takesEffort() {
+			return TokenResolution{Tool: tool, Model: t.DefaultModel, Effort: level}, true, nil
+		}
 		spec, isModel := t.Models[rest]
 		if inLadder && isModel {
 			if !spec.Efforts {
@@ -83,6 +87,8 @@ func overlayEnv(base []string, overlay map[string]string) []string {
 
 // launchArgv is what a resolution runs: the binary, then the tool's
 // leading args, model, effort, profile flags and the caller's extra args.
+// A model or effort flag in the extra args replaces clau's own; profile
+// flags aren't scanned.
 func launchArgv(cfg Config, res TokenResolution, extra []string) (target string, args []string) {
 	t := cfg.Tools[res.Tool]
 	target = t.Command
@@ -91,10 +97,10 @@ func launchArgv(cfg Config, res TokenResolution, extra []string) (target string,
 	}
 	a := adapterFor(t)
 	args = append([]string{}, t.Args...)
-	if res.Model != "" {
+	if res.Model != "" && !a.setsModel(extra) {
 		args = append(args, a.modelArgs(res.Model)...)
 	}
-	if res.Effort != "" {
+	if res.Effort != "" && !a.setsEffort(extra) {
 		args = append(args, a.effortArgs(res.Effort)...)
 	}
 	args = append(args, res.Flags...)

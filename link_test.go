@@ -16,6 +16,7 @@ func TestLinkNames(t *testing.T) {
 	got := linkNames(cfg)
 	want := []string{
 		"c",
+		"c1", "c2", "c3", "c4", "c5",
 		"cf", "cf1", "cf2", "cf3", "cf4", "cf5",
 		"ch", "ch1", "ch2", "ch3", "ch4", "ch5",
 		"ck", // efforts=false: no ck1..ck5
@@ -64,7 +65,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Created) != 26 || len(rep.Pruned) != 0 {
+	if len(rep.Created) != 31 || len(rep.Pruned) != 0 {
 		t.Fatalf("report = %+v", rep)
 	}
 	if target, err := os.Readlink(filepath.Join(dir, "co5")); err != nil || target != clauPath {
@@ -76,7 +77,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Created) != 0 || len(rep.Kept) != 26 {
+	if len(rep.Created) != 0 || len(rep.Kept) != 31 {
 		t.Fatalf("resync report = %+v", rep)
 	}
 
@@ -210,7 +211,7 @@ func TestRemoveOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 25 { // linkNames(defaultConfig()) yields 25 names, all owned
+	if len(removed) != 30 { // linkNames(defaultConfig()) yields 30 names, all owned
 		t.Errorf("removed %d: %v", len(removed), removed)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "unrelated")); err != nil {

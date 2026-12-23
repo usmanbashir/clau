@@ -146,6 +146,22 @@ func TestIntegrationSymlinkStyle(t *testing.T) {
 	}
 }
 
+func TestIntegrationUserModelFlagWins(t *testing.T) {
+	bin := buildClau(t)
+	rec := runShortcut(t, bin, "co5", integrationConfig, "--model", "sonnet", "hi")
+	if got := strings.Join(rec.argv, "\t"); got != "--effort\tmax\t--model\tsonnet\thi" {
+		t.Errorf("argv = %q", got)
+	}
+}
+
+func TestIntegrationDigitOnly(t *testing.T) {
+	bin := buildClau(t)
+	rec := runShortcut(t, bin, "c4", integrationConfig)
+	if got := strings.Join(rec.argv, "\t"); got != "--effort\txhigh" {
+		t.Errorf("argv = %q", got)
+	}
+}
+
 func TestIntegrationProfileViaSymlink(t *testing.T) {
 	bin := buildClau(t)
 	rec := runShortcut(t, bin, "crev", integrationConfig)

@@ -15,7 +15,7 @@ func TestTokensOf(t *testing.T) {
 	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"} // efforts=false: no k1..k5
 	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 	got := strings.Join(tokensOf(cfg, "claude"), " ")
-	want := "f f1 f2 f3 f4 f5 h h1 h2 h3 h4 h5 k o o1 o2 o3 o4 o5 rev s s1 s2 s3 s4 s5"
+	want := "1 2 3 4 5 f f1 f2 f3 f4 f5 h h1 h2 h3 h4 h5 k o o1 o2 o3 o4 o5 rev s s1 s2 s3 s4 s5"
 	if got != want {
 		t.Errorf("tokens = %q\nwant     %q", got, want)
 	}
@@ -521,8 +521,8 @@ func TestFooterLine(t *testing.T) {
 	vc := plainListVC(t, cfg)
 	delete(vc.globalTokens, "gma")
 
-	// 24 global grammar tokens, none linked.
-	if got := footerLine(vc); got != "0 of 24 commands linked in "+contractHome(vc.dir)+" — run clau link · 1 project-only · details: clau show <token>" {
+	// 29 global grammar tokens, none linked.
+	if got := footerLine(vc); got != "0 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 1 project-only · details: clau show <token>" {
 		t.Errorf("unlinked footer = %q", got)
 	}
 
@@ -531,21 +531,21 @@ func TestFooterLine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := footerLine(vc); got != "all 24 commands linked in "+contractHome(vc.dir)+" · 1 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 1 project-only · details: clau show <token>" {
 		t.Errorf("linked footer = %q", got)
 	}
 
 	// A project [efforts] ladder (digit 6 only) swaps the effective
-	// digits, but the denominator stays the 24 commands clau link
-	// manages; f6 h6 o6 s6 join gma as project-only.
+	// digits, but the denominator stays the 29 commands clau link
+	// manages; 6 f6 h6 o6 s6 join gma as project-only.
 	vc.cfg.Efforts = map[string]string{"6": "max"}
-	if got := footerLine(vc); got != "all 24 commands linked in "+contractHome(vc.dir)+" · 5 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 6 project-only · details: clau show <token>" {
 		t.Errorf("project ladder footer = %q", got)
 	}
 	if err := os.Remove(filepath.Join(vc.dir, "co5")); err != nil {
 		t.Fatal(err)
 	}
-	if got := footerLine(vc); got != "23 of 24 commands linked in "+contractHome(vc.dir)+" — run clau link · 5 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "28 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 6 project-only · details: clau show <token>" {
 		t.Errorf("project ladder footer with co5 missing = %q", got)
 	}
 }
@@ -633,6 +633,7 @@ func TestShowViewKinds(t *testing.T) {
 		"h":  "model letter: haiku · effort digits 1-5",
 		"k":  "model letter: kimi · no effort digits",
 		"o3": "grammar: o (opus) + 3 (effort high)",
+		"4":  "digit alone: claude's default model + 4 (effort xhigh)",
 	}
 	for token, want := range cases {
 		lines, err := showView(vc, token)
@@ -642,6 +643,18 @@ func TestShowViewKinds(t *testing.T) {
 		if out := strings.Join(lines, "\n"); !strings.Contains(out, want) {
 			t.Errorf("%s: missing %q in:\n%s", token, want, out)
 		}
+	}
+
+	cl := vc.cfg.Tools["claude"]
+	cl.DefaultModel = "opus"
+	vc.cfg.Tools["claude"] = cl
+	lines, err := showView(vc, "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "digit alone: opus (default_model) + 4 (effort xhigh)"
+	if out := strings.Join(lines, "\n"); !strings.Contains(out, want) {
+		t.Errorf("missing %q in:\n%s", want, out)
 	}
 }
 
