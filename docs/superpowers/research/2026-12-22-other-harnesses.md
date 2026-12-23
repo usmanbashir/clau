@@ -354,3 +354,115 @@ in this research pass.
   OpenCode section). `opencode mini -m` works. Still to check: whether
   mini applies `#variant`.
 - Grok Build: whether a repeated `-m` errors.
+
+## Verification results (2026-12-23)
+
+Versions: `codex-cli 0.179.0` (the already-running shared app-server daemon is 0.180.0; an update prompt to 0.180.0 appeared on most launches and was skipped with Esc) and Antigravity CLI `agy` 1.6.3. Each interactive check ran in detached tmux. Codex ran in a fresh `mktemp -d`. agy ran in `~/noop/tmp`, an empty, already-trusted folder, because a fresh directory raises a trust prompt that writes to `settings.json`. Both config files were unchanged afterwards (same checksum).
+
+### C1: Codex spellings
+
+Command: `codex <spelling>`. All were accepted and opened the input screen.
+
+| Spelling | Accepted? | Status line shows the value? |
+|---|---|---|
+| `-m gpt-6.2-sol` (baseline) | yes | yes: `gpt-6.2-sol default` |
+| `-mgpt-6.2-sol` | yes | yes: `gpt-6.2-sol default` |
+| `--model=gpt-6.2-sol` | yes | yes: `gpt-6.2-sol default` |
+| `-m=gpt-6.2-sol` | yes | yes, with the `=` stripped: `gpt-6.2-sol default` |
+| `-c model_reasoning_effort=high` (baseline) | yes | yes: `GPT-6-Luna high` |
+| `-cmodel_reasoning_effort=high` | yes | yes: `GPT-6-Luna high` |
+| `-c=model_reasoning_effort=high` | yes | yes: `GPT-6-Luna high` |
+| `--config=model_reasoning_effort=high` | yes | yes: `GPT-6-Luna high` |
+| `-c 'model_reasoning_effort = "high"'` | yes | yes: `GPT-6-Luna high` |
+
+Also seen:
+- `gpt-6.2-sol` is not in this account's model list. The screen still opens and warns: ``Your ChatGPT model list doesn't include `gpt-6.2-sol`. Check the spelling or use /model to choose another model.``
+- Every `-c` run warns ``-c/--config is deprecated for model_reasoning_effort. Save defaults in config.toml.`` and ``Running without the shared background server: a command-line configuration override (-c, --enable, or --disable) requires embedded mode.``
+
+### C2: Codex startup cost of `-c`
+
+Commands: `codex` and `codex -c model_reasoning_effort=high` (model `gpt-6-luna`, the default), alternated. Seconds from session start until the input box and status line were visible, polled every 0.1 s. Every run showed the update prompt, which was dismissed with Esc.
+
+| Run | No `-c`: total | No `-c`: after Esc | `-c`: total | `-c`: after Esc |
+|---|---|---|---|---|
+| 1 | 2.73 | 1.95 | 3.04 | 2.59 |
+| 2 | 2.83 | 2.05 | 3.68 | 3.23 |
+| 3 | 2.84 | 2.06 | 3.04 | 2.59 |
+| median | 2.83 | 2.05 | 3.04 | 2.59 |
+
+`-c` adds about 0.2 s in total, or 0.5 s measured from the Esc. Both are under 1 s. In the first `-c` run the status line still read `default` when first seen; the later runs read `high`.
+
+### C3: Codex unsupported effort
+
+Two prompts sent, both "reply with ok".
+
+- `codex -m gpt-6-luna -c model_reasoning_effort=ultra`: **silent downgrade to `medium`**, Luna's default. The status line read `GPT-6-Luna medium` before anything was sent, no warning mentioned effort, and the reply came back `• ok`. The session rollout file records `"effort":"medium"`.
+- `codex -m gpt-5.5 -c model_reasoning_effort=max`: **inconclusive for effort**. The status line read `gpt-5.5 max`, and the send failed with `■ The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.`
+- `codex debug models` lists no `gpt-5.5`. It gives `gpt-6-luna` the efforts low, medium, high, xhigh and max.
+
+### A1: repeated `--model` / `--effort`
+
+The last value wins, in both orders. No prompt sent.
+
+| Command | Footer |
+|---|---|
+| `agy --model gemini-4-hydrogen-low --model gemini-helium-medium` | `Gemini Helium · medium` |
+| `agy --model gemini-helium-medium --model gemini-4-hydrogen-low` | `Gemini Hydrogen · low` |
+| `agy --model gemini-4-hydrogen --effort low --effort xhigh` | `Gemini Hydrogen · xhigh` |
+| `agy --model gemini-4-hydrogen --effort xhigh --effort low` | `Gemini Hydrogen · low` |
+
+### A2: unsupported effort
+
+Interactive: it does not exit. It warns and **replaces the requested model with the saved default** (`Gemini Helium (High)` here), dropping both flags.
+
+- `agy --model gemini-4-carbon --effort xhigh`: `⚠ Warning ⎿ --effort is not supported for model "gemini-4-carbon". Using "Gemini Helium (High)" instead.` (`gemini-4-carbon` is not in this account's list, so this may not be the message for a listed model.)
+- `agy --model gemini-4-hydrogen --effort max`: `⚠ Warning ⎿ gemini-4-hydrogen has no "max" effort (available: low, medium, high, xhigh). Using "Gemini Helium (High)" instead.`
+- Both sessions exited 0 on Ctrl-C.
+
+Print mode: `agy --model gemini-4-hydrogen --effort max -p 'reply with ok'` exits **1**, with empty stdout and `error: invalid model selection (--model "gemini-4-hydrogen" --effort "max"): gemini-4-hydrogen has no "max" effort (available: low, medium, high, xhigh)`. It failed at validation, so no model reply was produced.
+
+### A3: bare positional
+
+`agy "reply with ok"` exits **2** without opening the UI or sending anything:
+
+```
+Error: unexpected argument "reply with ok".
+Prompts are read only from -p/--print, -i/--prompt-interactive, or stdin, so this argument would have been ignored.
+```
+
+### A4: `agy models`
+
+Run under tmux: exit 0, `Fetching available models...` on stderr, and this on stdout (tab-separated slug and display name):
+
+```
+gemini-helium-high	Gemini Helium (High)
+gemini-helium-xhigh	Gemini Helium (XHigh)
+gemini-helium-medium	Gemini Helium (Medium)
+gemini-helium-low	Gemini Helium (Low)
+gemini-4-hydrogen-high	Gemini Hydrogen (High)
+gemini-4-hydrogen-xhigh	Gemini Hydrogen (XHigh)
+gemini-4-hydrogen-medium	Gemini Hydrogen (Medium)
+gemini-4-hydrogen-low	Gemini Hydrogen (Low)
+```
+
+- Only effort-suffixed slugs are listed. The base slug `gemini-4-hydrogen`, which `--model` accepts (A1), never appears as a whole token. It matches only if `-` counts as a word boundary, and then `gemini-4` would match too.
+- **Sign-in depends on the environment.** From a shell without SSH variables, `agy models` failed with `Error: Please sign in to view available models. Launch the CLI without arguments to sign in.` It succeeded with `SSH_TTY` and `SSH_CLIENT` set (tried with `env -i`), and under this machine's tmux server, which has them. Likely cause (not verified): the token was saved to a file during an SSH sign-in, and agy looks elsewhere outside SSH.
+
+### A5: `--settings` with `GEMINI_API_KEY`
+
+**Honoured.** The key was a fake one and no prompt was sent, so API calls with a real key are untested.
+
+- `env GEMINI_API_KEY=<fake> agy --settings '{"modelProvider":"gemini"}'`: the header reads `Gemini API key`, and the log says `ChainedAuth: authenticated via gemini_api_key`. The saved model was replaced: `"Gemini Helium (High)" is no longer available. Using "Gemini 4 Neon (High)".`
+- Same key without `--settings`: stays on the signed-in account (`Antigravity Starter Quota`).
+- `--settings` without the key: exits 1 with `modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY environment variable is not set. ...` (the message blames `settings.json` even though the value came from the flag).
+
+### Implications for clau
+
+- **C1:** Codex accepts every attached, `=` and spaced spelling tested, so clau must detect all of them as a user-supplied model or effort. Any that Task 4's table marks false is a bug.
+- **C2:** `-c` costs under 1 s, so Task 11 needs no startup-time note. It does force embedded mode (no shared daemon) and prints a deprecation warning on every launch.
+- **C3:** Codex will not report an unsupported effort; it runs at the model's default. Task 8's warning should say the effort is silently replaced, not that Codex errors. Shown only for `ultra` on `gpt-6-luna`.
+- **A1:** agy is last-one-wins, so a user's later `--model` or `--effort` overrides clau's.
+- **A2:** an unsupported effort in the TUI also discards the chosen model. clau should avoid emitting an effort the model lacks, or warn clearly. With `-p` it is a hard error.
+- **A3:** clau must not pass a bare prompt to agy; use `-i` (or `-p`).
+- **A4:** whole-word slug matching needs care: list entries carry an effort suffix. `agy models` can also fail while the TUI is signed in, so a failure must not mean "model unknown".
+- **A5:** the README can offer `--settings '{"modelProvider":"gemini"}'` plus `GEMINI_API_KEY` as a flags-and-env route.
