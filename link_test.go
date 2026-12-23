@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,137 @@ func TestLinkNames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("linkNames =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// onPathOnly reports the named commands as installed and nothing else.
+func onPathOnly(cmds ...string) func(string) bool {
+	return func(command string) bool { return slices.Contains(cmds, command) }
+}
+
+func TestLinkEntries(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["claude"].Profiles["lau"] = Profile{Model: "opus"} // would be the command "clau"
+	cfg.Tools["claude"].Profiles["work"] = Profile{Command: "claude-alt"}
+	// Profiles shadowing grammar tokens: one entry each, the profile's.
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Command: "claude-o5"}
+	cfg.Tools["claude"].Profiles["s3"] = Profile{Model: "opus"}
+
+	entries := linkEntries(cfg)
+	byName := map[string][]linkEntry{}
+	var names []string
+	for _, e := range entries {
+		byName[e.Name] = append(byName[e.Name], e)
+		names = append(names, e.Name)
+	}
+	if !slices.IsSorted(names) {
+		t.Errorf("entries not sorted by name: %v", names)
+	}
+	if got := byName["clau"]; got != nil {
+		t.Errorf("an entry is named clau: %+v", got)
+	}
+	for _, want := range []linkEntry{
+		{"cwork", "claude", "claude-alt"},
+		{"co5", "claude", "claude-o5"},
+		{"cs3", "claude", "claude"},
+		{"co4", "claude", "claude"},
+		{"c", "claude", "claude"},
+	} {
+		if got := byName[want.Name]; !reflect.DeepEqual(got, []linkEntry{want}) {
+			t.Errorf("%s = %+v, want %+v", want.Name, got, want)
+		}
+	}
+	if !reflect.DeepEqual(linkNames(cfg), names) {
+		t.Errorf("linkNames = %v, want the entry names %v", linkNames(cfg), names)
+	}
+
+	claude := cfg.Tools["claude"]
+	claude.Enabled = false
+	cfg.Tools["claude"] = claude
+	if got := linkEntries(cfg); len(got) != 0 {
+		t.Errorf("disabled tool still has entries: %+v", got)
+	}
+}
+
+func TestSyncLinksNeedsTheToolInstalled(t *testing.T) {
+	clauPath := fakeClauBinary(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"co5", "cgone"} {
+		if err := writeLink(runtime.GOOS, dir, name, clauPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Created) != 0 || len(rep.Kept) != 0 || len(rep.Skipped) != 0 {
+		t.Errorf("report = %+v", rep)
+	}
+	if want := []string{"claude: `claude` not found on PATH"}; !reflect.DeepEqual(rep.Missing, want) {
+		t.Errorf("Missing = %q, want %q", rep.Missing, want)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, linkFileName("co5", runtime.GOOS))); err != nil {
+		t.Errorf("co5 must survive while claude is off PATH: %v", err)
+	}
+	if !reflect.DeepEqual(rep.Pruned, []string{"cgone"}) {
+		t.Errorf("Pruned = %v", rep.Pruned)
+	}
+	if len(rep.Tools) != 0 {
+		t.Errorf("Tools = %v, want none", rep.Tools)
+	}
+}
+
+func TestSyncLinksChecksProfileCommand(t *testing.T) {
+	clauPath := fakeClauBinary(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	cfg := defaultConfig()
+	cfg.Tools["claude"].Profiles["work"] = Profile{Command: "claude-alt"}
+
+	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, linkFileName("cwork", runtime.GOOS))); !os.IsNotExist(err) {
+		t.Errorf("cwork was created without claude-alt: %v", err)
+	}
+	if want := []string{"cwork: `claude-alt` not found on PATH"}; !reflect.DeepEqual(rep.Missing, want) {
+		t.Errorf("Missing = %q, want %q", rep.Missing, want)
+	}
+	if !reflect.DeepEqual(rep.Tools, []string{"claude"}) {
+		t.Errorf("Tools = %v", rep.Tools)
+	}
+}
+
+// TestSyncLinksCaseInsensitiveCollision covers filesystems (macOS,
+// Windows) where an existing command "C" already answers to "c".
+func TestSyncLinksCaseInsensitiveCollision(t *testing.T) {
+	clauPath := fakeClauBinary(t)
+	dir := t.TempDir()
+	other := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(other, "C"+ext), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "c"+ext)); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	t.Setenv("PATH", other)
+
+	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(rep.Skipped, func(s string) bool { return strings.HasPrefix(s, "c (collides with") }) {
+		t.Errorf("c not skipped: %+v", rep)
+	}
+	if !slices.Contains(rep.Created, "co5") {
+		t.Errorf("co5 not created: %+v", rep)
 	}
 }
 
@@ -61,7 +193,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 
-	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
+	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +205,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	}
 
 	// Second sync: everything kept, nothing created.
-	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
+	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +215,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 
 	// Remove the profile: crev gets pruned.
 	delete(cfg.Tools["claude"].Profiles, "rev")
-	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
+	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +243,7 @@ func TestSyncLinksSkipsForeignCollision(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Tools["claude"].Profiles["at"] = Profile{Model: "opus"}
 
-	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
+	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +261,7 @@ func TestSyncLinksSkipsForeignCollision(t *testing.T) {
 	}
 
 	// --force creates it anyway.
-	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, true)
+	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, true, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +281,7 @@ func TestSyncLinksNeverTouchesForeignFilesInDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "co"), []byte("mine"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false)
+	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +305,7 @@ func TestSyncLinksWindowsWritesShims(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	cfg := defaultConfig()
-	rep, err := syncLinks(cfg, dir, clauPath, "windows", false)
+	rep, err := syncLinks(cfg, dir, clauPath, "windows", false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +335,7 @@ func TestRemoveOwned(t *testing.T) {
 	clauPath := fakeClauBinary(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	if _, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false); err != nil {
+	if _, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly("claude")); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(dir, "unrelated"), []byte("x"), 0o755)
@@ -272,7 +404,7 @@ func TestClauNamedEntryIsNeverTouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false)
+	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))
 	if err != nil {
 		t.Fatal(err)
 	}

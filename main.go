@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 )
 
@@ -218,15 +219,19 @@ func cmdLink(args []string) {
 	if err != nil {
 		fatal("%v", err)
 	}
-	rep, err := syncLinks(cfg, *dir, clauPath, runtime.GOOS, *force)
+	rep, err := syncLinks(cfg, *dir, clauPath, runtime.GOOS, *force, onPath)
 	if err != nil {
 		fatal("%v", err)
 	}
-	for _, s := range rep.Skipped {
+	for _, s := range slices.Concat(rep.Missing, rep.Skipped) {
 		fmt.Fprintf(os.Stderr, "clau: skipped %s\n", s)
 	}
-	fmt.Printf("linked %d, kept %d, skipped %d, pruned %d in %s\n",
-		len(rep.Created), len(rep.Kept), len(rep.Skipped), len(rep.Pruned), *dir)
+	tools := ""
+	if len(rep.Tools) > 0 {
+		tools = " for " + strings.Join(rep.Tools, ", ")
+	}
+	fmt.Printf("linked %d, kept %d, skipped %d, pruned %d in %s%s\n",
+		len(rep.Created), len(rep.Kept), len(rep.Skipped), len(rep.Pruned), *dir, tools)
 	if !dirOnPath(*dir) {
 		fmt.Fprintf(os.Stderr, "clau: %s is not on PATH, so these commands won't be found; add it to PATH in your shell config (clau doctor re-checks)\n", contractHome(*dir))
 	}

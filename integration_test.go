@@ -647,6 +647,37 @@ func TestIntegrationLinkHintsWhenDirOffPath(t *testing.T) {
 	}
 }
 
+// TestIntegrationLinkSkipsMissingCommand: a shortcut whose binary isn't
+// installed gets no link, and `clau link` says which.
+func TestIntegrationLinkSkipsMissingCommand(t *testing.T) {
+	bin := buildClau(t)
+	cfgFile := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(cfgFile, []byte("[profiles.work]\nclaude = \"missing-claude-wrapper\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := t.TempDir()
+	cmd := exec.Command(bin, "link", "--dir", linkDir)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "PATH="+fakeClaudeDir, "CLAU_CONFIG="+cfgFile)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("link: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	if want := "clau: skipped cwork: `missing-claude-wrapper` not found on PATH"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr must contain %q, got:\n%s", want, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), " for claude") {
+		t.Errorf("summary must name the linked tool, got %q", stdout.String())
+	}
+	if _, err := os.Lstat(filepath.Join(linkDir, linkFileName("co5", runtime.GOOS))); err != nil {
+		t.Errorf("co5 missing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(linkDir, linkFileName("cwork", runtime.GOOS))); !os.IsNotExist(err) {
+		t.Errorf("cwork must not be linked: %v", err)
+	}
+}
+
 func TestIntegrationExtendsReachesLaunch(t *testing.T) {
 	bin := buildClau(t)
 	rec := runShortcut(t, bin, "clau", `

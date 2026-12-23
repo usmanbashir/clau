@@ -3,33 +3,59 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
 
-func linkNames(cfg Config) []string {
-	names := []string{"c"}
-	claude := cfg.Tools["claude"]
-	digits := sortedKeys(cfg.ladder("claude"))
-	if claude.takesEffort() {
-		for _, d := range digits {
-			names = append(names, "c"+d)
+// linkEntry is one command `clau link` manages.
+type linkEntry struct {
+	Name    string // command name, e.g. "co5"
+	Tool    string
+	Command string // what it execs: the profile's own Command, else the tool's
+}
+
+// linkEntries lists the commands of the enabled tools, sorted by name.
+// None is named "clau": that name is the binary itself.
+func linkEntries(cfg Config) []linkEntry {
+	var entries []linkEntry
+	for _, tool := range cfg.toolNames() {
+		t := cfg.Tools[tool]
+		if !t.Enabled {
+			continue
 		}
-	}
-	for letter, spec := range claude.Models {
-		names = append(names, "c"+letter)
-		if spec.Efforts {
-			for _, d := range digits {
-				names = append(names, "c"+letter+d)
+		// "" is the bare prefix. tokensOf lists a profile that shadows a
+		// grammar token once, and the profile's Command wins, as it does
+		// when the token resolves.
+		for _, token := range append([]string{""}, tokensOf(cfg, tool)...) {
+			e := linkEntry{Name: t.Prefix + token, Tool: tool, Command: t.Command}
+			if p, ok := t.Profiles[token]; ok && p.Command != "" {
+				e.Command = p.Command
+			}
+			if e.Name != "clau" {
+				entries = append(entries, e)
 			}
 		}
 	}
-	for name := range claude.Profiles {
-		names = append(names, "c"+name)
+	slices.SortFunc(entries, func(a, b linkEntry) int { return strings.Compare(a.Name, b.Name) })
+	return entries
+}
+
+func linkNames(cfg Config) []string {
+	var names []string
+	for _, e := range linkEntries(cfg) {
+		names = append(names, e.Name)
 	}
-	sort.Strings(names)
 	return names
+}
+
+// onPath reports whether command can be run: a name found on PATH, or a
+// path to an executable.
+func onPath(command string) bool {
+	_, err := exec.LookPath(command)
+	return err == nil
 }
 
 func defaultLinkDir() string {
@@ -200,6 +226,8 @@ func dirOnPath(dir string) bool {
 
 type linkReport struct {
 	Created, Kept, Skipped, Pruned []string
+	Missing                        []string // binaries not installed, one line each
+	Tools                          []string // tools with a command created or kept
 }
 
 func linkFileName(name, goos string) string {
@@ -219,14 +247,34 @@ func writeLink(goos, dir, name, clauPath string) error {
 	return os.Symlink(clauPath, path)
 }
 
-func syncLinks(cfg Config, dir, clauPath, goos string, force bool) (linkReport, error) {
+// syncLinks brings dir in line with cfg. A command whose binary installed
+// rejects is neither created nor pruned, so a transient PATH can't wipe
+// existing links.
+func syncLinks(cfg Config, dir, clauPath, goos string, force bool, installed func(command string) bool) (linkReport, error) {
 	var rep linkReport
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return rep, err
 	}
 	desired := map[string]bool{}
-	for _, name := range linkNames(cfg) {
+	linked := map[string]bool{}   // tools with a command created or kept
+	reported := map[string]bool{} // tools whose missing binary is listed
+	for _, e := range linkEntries(cfg) {
+		name := e.Name
 		desired[name] = true
+		if !installed(e.Command) {
+			// The tool's own binary is reported once, under the tool;
+			// a profile's binary is reported under the profile's command.
+			label := name
+			if e.Command == cfg.Tools[e.Tool].Command {
+				if reported[e.Tool] {
+					continue
+				}
+				reported[e.Tool] = true
+				label = e.Tool
+			}
+			rep.Missing = append(rep.Missing, fmt.Sprintf("%s: `%s` not found on PATH", label, e.Command))
+			continue
+		}
 		path := filepath.Join(dir, linkFileName(name, goos))
 		if foreign := foreignInPath(name, dir, clauPath, goos); foreign != "" && !force {
 			rep.Skipped = append(rep.Skipped, fmt.Sprintf("%s (collides with %s)", name, foreign))
@@ -236,12 +284,14 @@ func syncLinks(cfg Config, dir, clauPath, goos string, force bool) (linkReport, 
 			if isOwned(path, clauPath) {
 				if target, err := os.Readlink(path); err == nil && target == clauPath && goos != "windows" {
 					rep.Kept = append(rep.Kept, name)
+					linked[e.Tool] = true
 					continue
 				}
 				if goos == "windows" {
 					data, _ := os.ReadFile(path)
 					if string(data) == shimContent(clauPath, strings.TrimPrefix(name, "c")) {
 						rep.Kept = append(rep.Kept, name)
+						linked[e.Tool] = true
 						continue
 					}
 				}
@@ -256,6 +306,12 @@ func syncLinks(cfg Config, dir, clauPath, goos string, force bool) (linkReport, 
 			return rep, fmt.Errorf("creating %s: %w", path, err)
 		}
 		rep.Created = append(rep.Created, name)
+		linked[e.Tool] = true
+	}
+	for _, tool := range cfg.toolNames() {
+		if linked[tool] {
+			rep.Tools = append(rep.Tools, tool)
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
