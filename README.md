@@ -63,7 +63,9 @@ digit ladder is itself config: an `[efforts]` table remaps digits
 Codex and agy ship no letters. Their model IDs change every few weeks
 and depend on your plan, and a stale built-in letter would quietly
 launch an older model. `clau init` seeds Codex letters from Codex's
-own model list; for agy, pick slugs from `agy models`.
+own model list as commented-out lines: uncomment the
+`#[tools.codex.models]` header and the letters you want, then re-run
+`clau link`. For agy, pick slugs from `agy models`.
 
 Add a model in one line — `g = "glm-5.2"` under `[models]` — and `g`,
 `g1`…`g5` all resolve (re-run `clau link` and the commands `cg`,
@@ -320,11 +322,13 @@ Top-level `claude`, `[models]` and `[profiles]` are aliases for
 spelling per file. Unknown keys are an error, so a typo never passes
 silently.
 
-`clau init` writes a fully commented reference config, with Codex
-letters seeded from Codex's model list when Codex is installed (the
+`clau init` writes a fully commented reference config. When Codex is
+installed, the Codex letters in it come from Codex's model list (the
 account's live list from `codex debug models`, else the one built into
-Codex). `clau init --print` writes it to stdout instead, so you can
-copy new sections into a config you already have.
+Codex), written as commented lines like the rest; uncomment the
+`#[tools.codex.models]` header and the letters to use them.
+`clau init --print` writes it to stdout instead, so you can copy new
+sections into a config you already have.
 
 ## Commands
 
