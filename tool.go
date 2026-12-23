@@ -8,7 +8,10 @@ import (
 // toolKind selects how a tool's model and effort are passed to it.
 type toolKind int
 
-const kindClaude toolKind = iota
+const (
+	kindClaude toolKind = iota
+	kindCodex
+)
 
 // Tool is one coding agent clau can launch, with its own shortcuts.
 type Tool struct {

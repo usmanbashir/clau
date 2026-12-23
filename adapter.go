@@ -75,8 +75,11 @@ func flagValues(args, spellings []string) []string {
 
 var claudeFlags = flagAdapter{model: []string{"--model"}, effort: []string{"--effort"}}
 
-// adapterFor picks the adapter for t's kind; Claude Code is the only one.
+// adapterFor picks the adapter for t's kind.
 func adapterFor(t Tool) adapter {
+	if t.Kind == kindCodex {
+		return codexAdapter{}
+	}
 	return claudeFlags
 }
 
