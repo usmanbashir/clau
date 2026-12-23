@@ -80,9 +80,11 @@ different backend, use a profile — see
 
 The tool letter alone is a launcher too: `x s4 "explain this"` is
 `xs4 "explain this"`, and an unknown first argument passes straight
-through, as in `c "fix this bug"`. `clau` itself takes any command
-name, linked or not (`clau xs4`), and `clau o5` still means Claude
-Code's `o5`.
+through, as in `c "fix this bug"`. `clau` itself takes any full
+command name, linked or not (`clau xs4`, `clau po3`), and `clau o5`
+still means Claude Code's `o5`. A bare prefix like `x` on its own isn't
+a command name there: `clau x "fix this"` hands `x` to Claude Code as
+text.
 
 ## Tools
 
@@ -269,7 +271,8 @@ it over your global config when you launch from inside the project:
 table replaces its global namesake wholesale, and `[tools.*]` tables
 follow the same rules per tool. A project file can't change the prefix
 of a built-in or global tool, and a tool only the project defines is
-never linked (reach it with `clau <command>`). A project profile may
+never linked: reach it with `clau <command>` and a full command name,
+such as `clau ko`. A project profile may
 extend a global base, but inheritance resolves when each file is
 read — overriding a base in a project file only affects profiles
 that file itself declares. Commit the file and the whole team shares
@@ -316,7 +319,7 @@ digit ladder wholesale, for every tool.
 
 Each `[tools.<name>]` table takes `command`, `prefix`, `enabled` and
 `default_model`, plus `models`, `efforts` and `profiles` sub-tables.
-Your own tools also take `model_flag`, `effort_flag` and `args`.
+Your own tools and agy also take `model_flag`, `effort_flag` and `args`.
 Top-level `claude`, `[models]` and `[profiles]` are aliases for
 `[tools.claude]`'s `command`, `models` and `profiles`; use one
 spelling per file. Unknown keys are an error, so a typo never passes
