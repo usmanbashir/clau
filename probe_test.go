@@ -231,3 +231,61 @@ func TestProbeDiscardsStderr(t *testing.T) {
 		t.Errorf("stderr was captured: %q", exit.Stderr)
 	}
 }
+
+const agyListFixture = "gemini-helium-high\tGemini Helium (High)\n" +
+	"gemini-4-hydrogen-high\tGemini Hydrogen (High)\n" +
+	"gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)\n" +
+	"gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n" +
+	"gemini-4-hydrogen-low\tGemini Hydrogen (Low)\n"
+
+// `agy models` lists slugs that end in an effort. agy drops such a model
+// when --effort asks for another one, so its digits need the base slug.
+func TestModelFindingsAgySuffixedSlug(t *testing.T) {
+	const ok = "ok agy: model letters match agy's model list\n"
+	cases := []struct {
+		name  string
+		spec  ModelSpec
+		shape func(*Config)
+		want  string
+	}{
+		{"every digit", ModelSpec{Model: "gemini-4-hydrogen-high", Efforts: true}, nil,
+			"warn agy: letter n (gemini-4-hydrogen-high) already names an effort, so an1, an2, an4, an5 make agy drop the model; use gemini-4-hydrogen and let the digit pick the effort\n"},
+		{"no digits", ModelSpec{Model: "gemini-4-hydrogen-high", Efforts: false}, nil, ok},
+		{"only its own effort", ModelSpec{Model: "gemini-4-hydrogen-high", Efforts: true},
+			func(cfg *Config) { cfg.Efforts = map[string]string{"3": "high"} }, ok},
+		{"suffix agy doesn't list", ModelSpec{Model: "gemini-4-hydrogen-max", Efforts: true}, nil,
+			"warn agy: letter n (gemini-4-hydrogen-max) isn't in agy's model list\n"},
+	}
+	for _, c := range cases {
+		cfg := defaultConfig()
+		cfg.Tools["agy"].Models["n"] = c.spec
+		if c.shape != nil {
+			c.shape(&cfg)
+		}
+		var calls []string
+		run := fakeRunner(map[string]string{"agy models": agyListFixture}, &calls)
+		if got := findingText(modelFindings(cfg, run, onPathOnly("agy"))); got != c.want {
+			t.Errorf("%s: findings = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Digit-only commands launch agy's default_model, so it's checked as the
+// letters are, even when there are none.
+func TestModelFindingsAgyDefaultModel(t *testing.T) {
+	for model, want := range map[string]string{
+		"gemini-4-nope":          "warn agy: default_model gemini-4-nope isn't in agy's model list\n",
+		"gemini-4-hydrogen":      "warn agy: a5 asks gemini-4-hydrogen for effort \"max\", which agy models doesn't list; agy drops the chosen model for an unsupported effort\n",
+		"gemini-4-hydrogen-high": "warn agy: default_model gemini-4-hydrogen-high already names an effort, so a1, a2, a4, a5 make agy drop the model; use gemini-4-hydrogen and let the digit pick the effort\n",
+	} {
+		cfg := defaultConfig()
+		agy := cfg.Tools["agy"]
+		agy.DefaultModel = model
+		cfg.Tools["agy"] = agy
+		var calls []string
+		run := fakeRunner(map[string]string{"agy models": agyListFixture}, &calls)
+		if got := findingText(modelFindings(cfg, run, onPathOnly("agy"))); got != want {
+			t.Errorf("default_model %s: findings = %q, want %q", model, got, want)
+		}
+	}
+}

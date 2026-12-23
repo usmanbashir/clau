@@ -378,7 +378,7 @@ func TestSeedCodexLetters(t *testing.T) {
 	}
 	for _, c := range cases {
 		var calls []string
-		got, source := seedCodexLetters(fakeRunner(c.outputs, &calls))
+		got, source := seedCodexLetters("codex", fakeRunner(c.outputs, &calls))
 		if !reflect.DeepEqual(got, c.want) || source != c.wantSource {
 			t.Errorf("%s: got %q from %q, want %q from %q", c.name, got, source, c.want, c.wantSource)
 		}
@@ -387,12 +387,12 @@ func TestSeedCodexLetters(t *testing.T) {
 
 func TestStarterTextSeeds(t *testing.T) {
 	seeded := starterText([]string{`#s = "gpt-6.2-sol"`}, "codex debug models --bundled")
-	block := "#[tools.codex.models]\n# From codex debug models --bundled:\n#s = \"gpt-6.2-sol\"\n"
+	block := "\n[tools.codex.models]\n# From codex debug models --bundled:\n#s = \"gpt-6.2-sol\"\n"
 	if !strings.Contains(seeded, block) {
 		t.Errorf("seeded starter lacks %q:\n%s", block, seeded)
 	}
 	static := starterText(nil, "")
-	for _, want := range []string{"#[tools.codex.models]", "#[tools.agy.models]", "#[tools.pi]"} {
+	for _, want := range []string{"\n[tools.codex.models]", "\n[tools.agy.models]", "#[tools.pi]"} {
 		if !strings.Contains(static, want) {
 			t.Errorf("static starter lacks %s", want)
 		}
@@ -823,7 +823,7 @@ func TestListViewSectionsAndOrder(t *testing.T) {
 	models := lineIndex(lines, "MODELS")
 	ollama := lineIndex(lines, "OLLAMA  base")
 	profiles := lineIndex(lines, "PROFILES")
-	footer := lineIndex(lines, "details: clau show <token>")
+	footer := lineIndex(lines, "details: clau show <prefix><token>")
 	if models == -1 || !(models < ollama && ollama < profiles && profiles < footer) {
 		t.Fatalf("section order wrong (MODELS=%d OLLAMA=%d PROFILES=%d footer=%d):\n%s",
 			models, ollama, profiles, footer, strings.Join(lines, "\n"))
@@ -885,7 +885,7 @@ func TestFooterLine(t *testing.T) {
 	delete(vc.globalCmds, "cgma")
 
 	// 29 global grammar tokens, none linked.
-	if got := footerLine(vc); got != "0 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 1 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "0 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 1 project-only · details: clau show <prefix><token>" {
 		t.Errorf("unlinked footer = %q", got)
 	}
 
@@ -894,7 +894,7 @@ func TestFooterLine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 1 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 1 project-only · details: clau show <prefix><token>" {
 		t.Errorf("linked footer = %q", got)
 	}
 
@@ -902,13 +902,13 @@ func TestFooterLine(t *testing.T) {
 	// digits, but the denominator stays the 29 commands clau link
 	// manages; 6 f6 h6 o6 s6 join gma as project-only.
 	vc.cfg.Efforts = map[string]string{"6": "max"}
-	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 6 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "all 29 commands linked in "+contractHome(vc.dir)+" · 6 project-only · details: clau show <prefix><token>" {
 		t.Errorf("project ladder footer = %q", got)
 	}
 	if err := os.Remove(filepath.Join(vc.dir, "co5")); err != nil {
 		t.Fatal(err)
 	}
-	if got := footerLine(vc); got != "28 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 6 project-only · details: clau show <token>" {
+	if got := footerLine(vc); got != "28 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 6 project-only · details: clau show <prefix><token>" {
 		t.Errorf("project ladder footer with co5 missing = %q", got)
 	}
 }
@@ -1008,7 +1008,7 @@ func TestListViewGroupsByTool(t *testing.T) {
 	if l := lineWith(t, codex, "  s    gpt-6.2-sol"); !strings.Contains(l, "not linked — run clau link") {
 		t.Errorf("codex s row = %q, want the link warning", l)
 	}
-	if rest := lines[at[3]+1:]; len(rest) != 2 || rest[0] != "" || !strings.Contains(rest[1], "details: clau show <token>") {
+	if rest := lines[at[3]+1:]; len(rest) != 2 || rest[0] != "" || !strings.Contains(rest[1], "details: clau show <prefix><token>") {
 		t.Errorf("pi must be one line, then the footer:\n%s", strings.Join(rest, "\n"))
 	}
 	if l := lines[len(lines)-1]; !strings.HasPrefix(l, "0 of 40 commands linked in ") {
@@ -1404,6 +1404,90 @@ func TestShowViewProjectOnlyToolHint(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("ko: missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// A profile with its own binary is linked and launches while its tool's
+// binary is missing, so the list still shows it.
+func TestListViewUninstalledToolKeepsRunnableProfiles(t *testing.T) {
+	cfg := onlyClaude(defaultConfig())
+	cfg.Bases["gateway"] = Profile{}
+	cfg.Tools["claude"].Profiles["alt"] = Profile{Command: "claude-alt"}
+	cfg.Tools["claude"].Profiles["gw"] = Profile{Command: "claude-alt", Model: "opus", Extends: "gateway"}
+	cfg.Tools["claude"].Profiles["fork"] = Profile{Command: "claude-fork"} // also missing
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "sonnet"}         // needs claude
+	vc := plainListVC(t, cfg)
+	vc.installed = map[string]bool{"claude-alt": true}
+	vc.globalCmds = map[string]bool{"calt": true, "cgw": true}
+	lines := listView(vc)
+	want := []string{
+		"claude · prefix c · not installed (claude not on PATH)",
+		"GATEWAY  base",
+		"  gw  opus   not linked — run clau link",
+		"",
+		"PROFILES",
+		"  alt  (env/flags)   not linked — run clau link",
+		"",
+	}
+	if len(lines) < len(want) || !reflect.DeepEqual(lines[:len(want)], want) {
+		t.Errorf("list =\n%s\nwant it to start\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Claude's reading wins under clau, and a project-only tool has no
+// command of its own, so nothing reaches a token that is also Claude's.
+func TestProjectOnlyToolShadowedByClaude(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
+	for name, prefix := range map[string]string{"opencode": "o", "rover": "r"} {
+		cfg.Tools[name] = Tool{Name: name, Kind: kindFlag, Prefix: prefix, Command: name, Enabled: true,
+			Models:    map[string]ModelSpec{"ev": {Model: name + "-ev", Efforts: true}},
+			Profiles:  map[string]Profile{},
+			ModelFlag: []string{"--model"}, EffortFlag: []string{"--effort"}}
+	}
+	vc := plainListVC(t, cfg)
+	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
+	vc.projTools = map[string]bool{"opencode": true, "rover": true}
+	vc.installed["opencode"], vc.installed["rover"] = true, true
+
+	want := []string{"o5 also names a opencode command, which nothing launches: Claude's reading wins, and a tool only the project defines isn't linked; give opencode another prefix"}
+	if notes := noteRows(showOut(t, vc, "o5")); !reflect.DeepEqual(notes, want) {
+		t.Errorf("o5 notes = %q, want %q", notes, want)
+	}
+	lines := listView(vc)
+	if l := lineWith(t, lines, "rover-ev"); !strings.HasSuffix(l, "project · clau rev launches claude") {
+		t.Errorf("rover's ev row = %q, want it to say clau rev launches claude", l)
+	}
+	if l := lineWith(t, lines, "opencode-ev"); !strings.HasSuffix(l, "project · clau oev") {
+		t.Errorf("opencode's ev row = %q, want project · clau oev", l)
+	}
+}
+
+// Uncommenting a letter alone adds it to its own tool, not to Claude's
+// [models] or whichever table came before.
+func TestStarterLettersUncommentIntoTheirTool(t *testing.T) {
+	for name, text := range map[string]string{
+		"static": starterText(nil, ""),
+		"seeded": starterText(codexStarterLetters([]byte(codexCatalogFixture)), "codex debug models"),
+	} {
+		for _, c := range []struct{ line, tool, letter, model string }{
+			{`l = "gpt-6-luna"`, "codex", "l", "gpt-6-luna"},
+			{`n = "gemini-4-neon"`, "agy", "n", "gemini-4-neon"},
+		} {
+			if strings.Count(text, "\n#"+c.line+"\n") != 1 {
+				t.Fatalf("%s starter lacks the line #%s", name, c.line)
+			}
+			cfg, err := loadConfig(writeConfig(t, strings.Replace(text, "\n#"+c.line+"\n", "\n"+c.line+"\n", 1)))
+			if err != nil {
+				t.Fatalf("%s with %s: %v", name, c.line, err)
+			}
+			if got := cfg.Tools[c.tool].Models[c.letter].Model; got != c.model {
+				t.Errorf("%s with %s: %s letter %s = %q", name, c.line, c.tool, c.letter, got)
+			}
+			if got := cfg.Tools["claude"].Models; !reflect.DeepEqual(got, defaultConfig().Tools["claude"].Models) {
+				t.Errorf("%s with %s: claude models = %v", name, c.line, got)
+			}
 		}
 	}
 }

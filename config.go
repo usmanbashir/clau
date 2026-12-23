@@ -415,6 +415,7 @@ func mergeTool(below Config, bases map[string]Profile, md toml.MetaData, name st
 		t.DefaultModel = *rt.DefaultModel
 	}
 	if rt.Enabled != nil {
+		t.OffInProject = project && t.Enabled && !*rt.Enabled
 		t.Enabled = *rt.Enabled
 	}
 	if rt.Prefix != nil {

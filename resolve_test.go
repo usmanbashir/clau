@@ -280,3 +280,33 @@ o = "anthropic/claude-opus-5-5"
 		}
 	}
 }
+
+// A user tool's -m matches as -m X and -m=X only. Joined, -mX looks like
+// a single-dash long flag, and clau would drop its model over it.
+func TestUserToolShortFlagIsNotMatchedJoined(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `
+[tools.pi]
+prefix = "p"
+model_flag = ["--model", "-m"]
+effort_flag = ["--thinking", "-t"]
+[tools.pi.models]
+o = "opus-x"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := resolveToken(cfg, "pi", "o3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ extra, want []string }{
+		{[]string{"-max-turns", "3"}, []string{"--model", "opus-x", "--thinking", "high", "-max-turns", "3"}},
+		{[]string{"-trace"}, []string{"--model", "opus-x", "--thinking", "high", "-trace"}},
+		{[]string{"-m", "x"}, []string{"--thinking", "high", "-m", "x"}},
+		{[]string{"-m=x", "-t=low"}, []string{"-m=x", "-t=low"}},
+	} {
+		if _, args := launchArgv(cfg, res, c.extra); !reflect.DeepEqual(args, c.want) {
+			t.Errorf("po3 %q = %q, want %q", c.extra, args, c.want)
+		}
+	}
+}

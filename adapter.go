@@ -32,11 +32,11 @@ func (a flagAdapter) effortArgs(level string) []string {
 }
 
 func (a flagAdapter) setsModel(userArgs []string) bool {
-	return len(flagValues(userArgs, a.model)) > 0
+	return len(flagValues(userArgs, a.model, false)) > 0
 }
 
 func (a flagAdapter) setsEffort(userArgs []string) bool {
-	return len(flagValues(userArgs, a.effort)) > 0
+	return len(flagValues(userArgs, a.effort, false)) > 0
 }
 
 func (flagAdapter) note(TokenResolution) string { return "" }
@@ -49,9 +49,10 @@ func (flagAdapter) note(TokenResolution) string { return "" }
 //   - an arg equal to s takes the next arg as its value, or "" at the
 //     end of args;
 //   - an arg starting with s+"=" takes the rest of the arg;
-//   - a one-letter single-dash spelling (-m) also matches attached
-//     (-mX gives X). The "=" form is checked before the attached form.
-func flagValues(args, spellings []string) []string {
+//   - with joined, a one-letter single-dash spelling (-m) also matches
+//     -mX, giving X. The "=" form is checked first. Only for a tool known
+//     to parse flags that way: elsewhere -max-turns would read as -m.
+func flagValues(args, spellings []string, joined bool) []string {
 	var values []string
 	for i, arg := range args {
 		if arg == "--" {
@@ -66,7 +67,7 @@ func flagValues(args, spellings []string) []string {
 				values = append(values, next)
 			} else if v, ok := strings.CutPrefix(arg, s+"="); ok {
 				values = append(values, v)
-			} else if len(s) == 2 && s[0] == '-' && s[1] != '-' && len(arg) > 2 && strings.HasPrefix(arg, s) {
+			} else if joined && len(s) == 2 && s[0] == '-' && s[1] != '-' && len(arg) > 2 && strings.HasPrefix(arg, s) {
 				values = append(values, arg[2:])
 			} else {
 				continue

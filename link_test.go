@@ -672,3 +672,42 @@ func TestDirOnPathWindowsIgnoresCase(t *testing.T) {
 		t.Errorf("PATH=%s: %s must count as on PATH", strings.ToUpper(dir), dir)
 	}
 }
+
+// An upgrade moves the clau binary. `clau link` repoints the links it
+// owns even when their tool isn't on the current PATH, and still makes
+// no new ones for it.
+func TestSyncLinksRepairsLinksOfAMissingTool(t *testing.T) {
+	for _, goos := range []string{runtime.GOOS, "windows"} {
+		clauPath := fakeClauBinary(t)
+		dir := t.TempDir()
+		t.Setenv("PATH", dir)
+		old := filepath.Join(t.TempDir(), "gone", "clau")
+		for _, name := range []string{"c", "co5"} {
+			if err := writeLink(goos, dir, name, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep, err := syncLinks(onlyClaude(defaultConfig()), dir, clauPath, goos, false, onPathOnly())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"c", "co5"}; !reflect.DeepEqual(rep.Created, want) {
+			t.Errorf("%s: Created = %q, want %q", goos, rep.Created, want)
+		}
+		if want := []string{"claude: `claude` not found on PATH"}; !reflect.DeepEqual(rep.Missing, want) {
+			t.Errorf("%s: Missing = %q, want %q", goos, rep.Missing, want)
+		}
+		path := filepath.Join(dir, linkFileName("co5", goos))
+		if goos == "windows" {
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != shimContent(clauPath, "co5") {
+				t.Errorf("co5 shim = %q, %v", data, err)
+			}
+		} else if target, err := os.Readlink(path); err != nil || target != clauPath {
+			t.Errorf("co5 -> %q, %v, want %q", target, err, clauPath)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+			t.Errorf("%s: dir holds %v, %v, want the two links alone", goos, entries, err)
+		}
+	}
+}

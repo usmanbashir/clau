@@ -63,9 +63,10 @@ digit ladder is itself config: an `[efforts]` table remaps digits
 Codex and agy ship no letters. Their model IDs change every few weeks
 and depend on your plan, and a stale built-in letter would quietly
 launch an older model. `clau init` seeds Codex letters from Codex's
-own model list as commented-out lines: uncomment the
-`#[tools.codex.models]` header and the letters you want, then re-run
-`clau link`. For agy, pick slugs from `agy models`.
+own model list as commented-out lines: uncomment the letters you want,
+then re-run `clau link`. For agy, take a slug from `agy models` and drop
+the effort it ends in: `gemini-4-neon-high` goes in as `gemini-4-neon`,
+and the digit picks the effort.
 
 Add a model in one line — `g = "glm-5.2"` under `[models]` — and `g`,
 `g1`…`g5` all resolve (re-run `clau link` and the commands `cg`,
@@ -102,9 +103,10 @@ clau ships three tools, each a `[tools.<name>]` table you can tune:
 - **Antigravity** (`agy`, prefix `a`) runs
   `agy --model <slug> --effort <level>`. agy takes a prompt only
   through `-i` or `-p` and rejects a bare one, so it's
-  `a n2 -i "explain this"`. An effort a model lacks makes agy fall back
-  to its saved default model; `clau doctor` flags letters whose effort
-  variants `agy models` doesn't list (that needs agy signed in).
+  `a n2 -i "explain this"`. An effort a model lacks, or one that differs
+  from the effort its slug ends in, makes agy fall back to its saved
+  default model; `clau doctor` checks your letters and `default_model`
+  against `agy models` and flags both (that needs agy signed in).
 
 Every key is optional for the built-ins:
 
@@ -139,8 +141,9 @@ o = "anthropic/claude-opus-5-5"
 `po3` runs `pi --model anthropic/claude-opus-5-5 --thinking high`. A
 flag given as an array (`["--model", "-m"]`) lists every spelling:
 clau emits the first and recognizes all of them when you pass your
-own. agy's flags can be set the same way, should agy rename one before
-clau catches up; Claude Code's and Codex's can't.
+own, as `-m x` or `-m=x` but not joined as `-mx`. agy's flags can be
+set the same way, should agy rename one before clau catches up; Claude
+Code's and Codex's can't.
 
 `enabled = false` turns any tool off, built-ins included: `clau link`
 removes its commands and `clau list` shows it as one dim line.
@@ -191,7 +194,8 @@ flags = ["-s", "read-only"]
 Your own flags always win: `crev --model sonnet` runs the rev profile
 on Sonnet. clau leaves out its own model or effort flag when you pass
 one, which Codex needs, since it rejects a repeated `-m`:
-`xrev -m gpt-6-luna` just works. `c -- anything` (or `x --`, `a --`)
+`xrev -m gpt-6-luna` just works, and so does
+`xrev -c model=gpt-6-luna`. `c -- anything` (or `x --`, `a --`)
 skips resolution entirely.
 
 When several profiles share flags or environment — five local models
@@ -272,7 +276,9 @@ table replaces its global namesake wholesale, and `[tools.*]` tables
 follow the same rules per tool. A project file can't change the prefix
 of a built-in or global tool, and a tool only the project defines is
 never linked: reach it with `clau <command>` and a full command name,
-such as `clau ko`. A project profile may
+such as `clau ko`. Claude Code's tokens win there (`clau o5` is always
+its `o5`), so give the tool a prefix that isn't one of your `[models]`
+letters. A project profile may
 extend a global base, but inheritance resolves when each file is
 read — overriding a base in a project file only affects profiles
 that file itself declares. Commit the file and the whole team shares
@@ -328,8 +334,8 @@ silently.
 `clau init` writes a fully commented reference config. When Codex is
 installed, the Codex letters in it come from Codex's model list (the
 account's live list from `codex debug models`, else the one built into
-Codex), written as commented lines like the rest; uncomment the
-`#[tools.codex.models]` header and the letters to use them.
+Codex), written as commented lines like the rest; uncomment the letters
+to use them.
 `clau init --print` writes it to stdout instead, so you can copy new
 sections into a config you already have.
 
@@ -355,8 +361,8 @@ sections into a config you already have.
 
 For fish, persist completions with
 `clau completions fish > ~/.config/fish/conf.d/clau.fish` (`conf.d`,
-not `completions/` — the file registers `clau` plus every installed
-tool's prefix, not just `c`). The prefixes are read from your config
+not `completions/` — the file registers `clau`, `c` and every other
+installed tool's prefix). The prefixes are read from your config
 when the script is generated, so regenerate a saved script after
 adding a tool or changing a prefix.
 

@@ -21,6 +21,7 @@ type Tool struct {
 	Prefix       string // one lowercase letter
 	Command      string // binary to exec
 	Enabled      bool
+	OffInProject bool   // disabled by the project file, not the global config
 	DefaultModel string // used by digit-only tokens
 	Models       map[string]ModelSpec
 	Efforts      map[string]string // empty: the shared ladder applies

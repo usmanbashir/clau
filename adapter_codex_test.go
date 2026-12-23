@@ -23,7 +23,10 @@ func TestCodexAdapterSeesUserFlags(t *testing.T) {
 	a := codexAdapter{}
 	model := map[string]bool{
 		"-m x": true, "-mx": true, "--model x": true, "--model=x": true, "-m=x": true,
-		"--modelx": false, "-- -m x": false, "-c model=x": false, "hi": false,
+		"--modelx": false, "-- -m x": false, "hi": false,
+		// Codex runs -m over -c model=, so clau's -m would beat the user's.
+		"-c model=x": true, "-cmodel=x": true, "--config=model=x": true, `-c model = "x"`: true,
+		"-c model_provider=x": false, "-- -c model=x": false,
 	}
 	effort := map[string]bool{
 		"-c model_reasoning_effort=low":        true,

@@ -20,7 +20,7 @@ func TestFlagValues(t *testing.T) {
 		{[]string{"--", "--model", "x"}, nil},
 	}
 	for _, c := range cases {
-		if got := flagValues(c.args, sp); !reflect.DeepEqual(got, c.want) {
+		if got := flagValues(c.args, sp, true); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("flagValues(%q) = %q, want %q", c.args, got, c.want)
 		}
 	}

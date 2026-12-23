@@ -22,14 +22,21 @@ func (codexAdapter) effortArgs(level string) []string {
 	return []string{"-c", codexEffortKey + "=" + level}
 }
 
+// setsModel counts a -c model= override too: Codex runs -m over it, so
+// clau's own -m would beat the user's choice.
 func (codexAdapter) setsModel(userArgs []string) bool {
-	return len(flagValues(userArgs, []string{"-m", "--model"})) > 0
+	return len(flagValues(userArgs, []string{"-m", "--model"}, true)) > 0 || codexOverrides(userArgs, "model")
 }
 
 func (codexAdapter) setsEffort(userArgs []string) bool {
-	return slices.ContainsFunc(flagValues(userArgs, []string{"-c", "--config"}), func(override string) bool {
-		key, _, _ := strings.Cut(override, "=")
-		return strings.TrimSpace(key) == codexEffortKey
+	return codexOverrides(userArgs, codexEffortKey)
+}
+
+// codexOverrides reports whether args set the config key through -c.
+func codexOverrides(args []string, key string) bool {
+	return slices.ContainsFunc(flagValues(args, []string{"-c", "--config"}, true), func(override string) bool {
+		k, _, _ := strings.Cut(override, "=")
+		return strings.TrimSpace(k) == key
 	})
 }
 

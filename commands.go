@@ -136,11 +136,16 @@ func (vc viewContext) tokenSource(tool, token string) string {
 
 // launchHint is how a token without its own command launches: through
 // the tool's bare prefix, or through clau for a tool only the project
-// defines, which is never linked.
+// defines, which is never linked. clau reads a Claude token first, so
+// the hint says when that takes the word.
 func (vc viewContext) launchHint(tool, token string) string {
 	prefix := vc.cfg.Tools[tool].Prefix
 	if vc.projTools[tool] {
-		return "clau " + prefix + token
+		hint := "clau " + prefix + token
+		if _, claudeReading, _ := resolveToken(vc.cfg, "claude", prefix+token); claudeReading {
+			hint += " launches claude"
+		}
+		return hint
 	}
 	return prefix + " " + token
 }
@@ -287,7 +292,7 @@ func footerLine(vc viewContext) string {
 	if projectOnly > 0 {
 		b.WriteString(vc.pal.dim + fmt.Sprintf(" · %d project-only", projectOnly) + vc.pal.reset)
 	}
-	b.WriteString(vc.pal.dim + " · details: clau show <token>" + vc.pal.reset)
+	b.WriteString(vc.pal.dim + " · details: clau show <prefix><token>" + vc.pal.reset)
 	return b.String()
 }
 
@@ -321,24 +326,49 @@ func listView(vc viewContext) []string {
 
 // toolGroup renders one tool's part of the list: a heading and its
 // MODELS, base and PROFILES sections, or a single dim line for a tool
-// that is disabled or not installed.
+// that is disabled or not installed. Under an uninstalled tool's line
+// come only the profiles that launch an installed binary of their own.
 func toolGroup(vc viewContext, name string) []string {
 	pal := vc.pal
 	t := vc.cfg.Tools[name]
 	head := name + " · prefix " + t.Prefix
-	switch {
-	case !t.Enabled:
+	if !t.Enabled {
 		return []string{pal.dim + head + " · disabled" + pal.reset}
-	case !vc.installed[t.Command]:
-		return []string{pal.dim + head + " · not installed (" + t.Command + " not on PATH)" + pal.reset}
+	}
+	if !vc.installed[t.Command] {
+		runnable := map[string]Profile{}
+		for pname, p := range t.Profiles {
+			if p.Command != "" && vc.installed[p.Command] {
+				runnable[pname] = p
+			}
+		}
+		line := pal.dim + head + " · not installed (" + t.Command + " not on PATH)" + pal.reset
+		return joinSections(line, profileSections(vc, name, runnable))
 	}
 	heading := pal.bold + name + pal.reset + pal.dim + " · prefix " + t.Prefix
 	if vc.projTools[name] {
 		heading += " · project"
 	}
 	heading += pal.reset
-	var sections [][]string
+	return joinSections(heading, append(modelSections(vc, name), profileSections(vc, name, t.Profiles)...))
+}
 
+// joinSections puts sections under heading, a blank line between them.
+func joinSections(heading string, sections [][]string) []string {
+	out := []string{heading}
+	for i, sec := range sections {
+		if i > 0 {
+			out = append(out, "")
+		}
+		out = append(out, sec...)
+	}
+	return out
+}
+
+// modelSections is tool name's MODELS section, or none when it has no rows.
+func modelSections(vc viewContext, name string) [][]string {
+	pal := vc.pal
+	t := vc.cfg.Tools[name]
 	var mrows []listRowV
 	ladder := vc.cfg.ladder(name)
 	if !t.takesEffort() {
@@ -366,20 +396,28 @@ func toolGroup(vc viewContext, name string) []string {
 			rowBadges(vc.launchHint(name, letter), project, linkable, linked, pal))
 		mrows = append(mrows, listRowV{token: letter, cell: spec.Model, badges: badges})
 	}
-	if len(mrows) > 0 {
-		header := pal.bold + "MODELS" + pal.reset + "    " + pal.dim + effortsLegend(ladder) + pal.reset
-		sections = append(sections, renderSection(header, mrows, pal))
+	if len(mrows) == 0 {
+		return nil
 	}
+	header := pal.bold + "MODELS" + pal.reset + "    " + pal.dim + effortsLegend(ladder) + pal.reset
+	return [][]string{renderSection(header, mrows, pal)}
+}
 
+// profileSections renders those of tool name's profiles: a section per
+// base they extend, then PROFILES for the rest.
+func profileSections(vc viewContext, name string, profiles map[string]Profile) [][]string {
+	pal := vc.pal
+	t := vc.cfg.Tools[name]
+	var sections [][]string
 	groups := map[string][]string{}
-	for pname, p := range t.Profiles {
+	for pname, p := range profiles {
 		groups[p.Extends] = append(groups[p.Extends], pname)
 	}
 	profileRows := func(names []string) []listRowV {
 		sort.Strings(names)
 		var rows []listRowV
 		for _, pname := range names {
-			p := t.Profiles[pname]
+			p := profiles[pname]
 			hint := vc.launchHint(name, pname)
 			if p.Command != "" && !vc.installed[p.Command] {
 				hint = p.Command + " not on PATH" // link skips it, and it can't launch
@@ -403,15 +441,7 @@ func toolGroup(vc viewContext, name string) []string {
 	if names := groups[""]; len(names) > 0 {
 		sections = append(sections, renderSection(pal.bold+"PROFILES"+pal.reset, profileRows(names), pal))
 	}
-
-	out := []string{heading}
-	for i, sec := range sections {
-		if i > 0 {
-			out = append(out, "")
-		}
-		out = append(out, sec...)
-	}
-	return out
+	return sections
 }
 
 // maskedEnvName reports whether an env var's value must render masked:
@@ -504,7 +534,11 @@ func showView(vc viewContext, arg string) ([]string, error) {
 		// The word may also be another command; the Claude reading wins.
 		if other, tok, ok := toolForCommand(vc.cfg, arg); ok && other.Enabled && tok != "" {
 			if _, f, _ := resolveToken(vc.cfg, other.Name, tok); f {
-				notes = append(notes, fmt.Sprintf("%s also names a %s command (run %s itself for that one)", arg, other.Name, arg))
+				how := fmt.Sprintf(" (run %s itself for that one)", arg)
+				if vc.projTools[other.Name] {
+					how = fmt.Sprintf(", which nothing launches: Claude's reading wins, and a tool only the project defines isn't linked; give %s another prefix", other.Name)
+				}
+				notes = append(notes, fmt.Sprintf("%s also names a %s command%s", arg, other.Name, how))
 			}
 		}
 	} else {
@@ -681,8 +715,10 @@ func newViewContext(cfg Config, st ProjectStatus, dir string) viewContext {
 }
 
 // starterText is the config clau init writes, every example commented
-// out. codexLetters and source (the command whose catalog they came
-// from) fill the Codex letters; with no letters it shows fixed examples.
+// out. The Codex and agy models headers are active, though empty, so an
+// uncommented letter lands in its own tool's table. codexLetters and
+// source (the command whose catalog they came from) fill the Codex
+// letters; with no letters it shows fixed examples.
 func starterText(codexLetters []string, source string) string {
 	codex := []string{
 		"# Examples; `codex debug models` lists the slugs your account has:",
@@ -780,7 +816,7 @@ const starterCodex = `
 #default_model = "gpt-6.2-sol"  # the model digit-only commands use
 
 # A letter gives x<letter> and x<letter><digit>.
-#[tools.codex.models]
+[tools.codex.models]
 `
 
 const starterRest = `
@@ -789,12 +825,13 @@ const starterRest = `
 #flags = ["--oss", "--local-provider", "ollama"]
 #model = "gemma4:12b"
 
-# agy: commands start with a. Model slugs come from "agy models".
-#[tools.agy.models]
+# agy: commands start with a. Take a slug from "agy models" without its
+# effort (gemini-4-neon-high is gemini-4-neon); the digit picks that.
+[tools.agy.models]
 #n = "gemini-4-neon"
 
 # Any other agent CLI: name it, give it a free prefix letter and say how
-# it takes a model and an effort.
+# it takes a model and an effort. Uncomment both headers with their keys.
 #[tools.pi]
 #prefix = "p"
 #model_flag = "--model"
@@ -836,11 +873,11 @@ func codexStarterLetters(catalog []byte) []string {
 // name, as in gpt-6.2-sol, and captures the family.
 var codexFamilyRe = regexp.MustCompile(`(?:^|-)[0-9][^-]*-([a-z]+)$`)
 
-// seedCodexLetters asks Codex for its catalog, in the order doctor does
-// (tryCodexCatalogs), moving on from a catalog that gives no letters.
-// source is the command that answered, empty when neither gave any.
-func seedCodexLetters(run runner) (letters []string, source string) {
-	args, err := tryCodexCatalogs("codex", run, func(out []byte) error {
+// seedCodexLetters asks command for Codex's catalog, in the order doctor
+// does (tryCodexCatalogs), moving on from a catalog that gives no letters.
+// source is the command line that answered, empty when neither gave any.
+func seedCodexLetters(command string, run runner) (letters []string, source string) {
+	args, err := tryCodexCatalogs(command, run, func(out []byte) error {
 		if letters = codexStarterLetters(out); len(letters) == 0 {
 			return errors.New("no letters in the catalog")
 		}
@@ -849,7 +886,7 @@ func seedCodexLetters(run runner) (letters []string, source string) {
 	if err != nil {
 		return nil, ""
 	}
-	return letters, "codex " + strings.Join(args, " ")
+	return letters, command + " " + strings.Join(args, " ")
 }
 
 func cmdInit(args []string) {
@@ -858,10 +895,17 @@ func cmdInit(args []string) {
 	print := fs.Bool("print", false, "write the starter config to stdout instead")
 	parseFlagsOnly(fs, args, "clau init [--force] [--print]")
 	starter := func() string {
-		if !onPath("codex") {
+		// The config being replaced or added to may name another Codex. One
+		// that doesn't load can't, and init is how to replace it.
+		cfg, err := loadConfig(configPath())
+		if err != nil {
+			cfg = defaultConfig()
+		}
+		codex := cfg.Tools["codex"].Command
+		if !onPath(codex) {
 			return starterText(nil, "")
 		}
-		return starterText(seedCodexLetters(probe))
+		return starterText(seedCodexLetters(codex, probe))
 	}
 	if *print {
 		fmt.Print(starter())

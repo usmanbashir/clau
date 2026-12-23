@@ -106,7 +106,12 @@ func resolveArg(cfg Config, arg string) (TokenResolution, bool, error) {
 	return resolveToken(cfg, t.Name, token)
 }
 
+// disabledErr says why t can't launch. `clau link` reads only the global
+// config, so it's no help when the project file turned t off.
 func disabledErr(t Tool) error {
+	if t.OffInProject {
+		return fmt.Errorf("%s is disabled by the project's .clau.toml ([tools.%s] enabled = false); CLAU_NO_PROJECT=1 skips it", t.Name, t.Name)
+	}
 	return fmt.Errorf("%s is disabled ([tools.%s] enabled = false); run `clau link` to remove its commands", t.Name, t.Name)
 }
 
@@ -346,7 +351,8 @@ func cmdCompletions(args []string) {
 		cfg = defaultConfig()
 	}
 	// An rc file often generates the script before the tool's PATH entry
-	// is set, so a bare prefix clau has linked counts as installed.
+	// is set, so a bare prefix clau has linked counts as installed, and
+	// Claude Code's is always registered, as it was before other tools.
 	clauPath, _ := clauExecutable()
 	linkDir := defaultLinkDir()
 	var tools []completionTool
@@ -355,7 +361,7 @@ func cmdCompletions(args []string) {
 		if !t.Enabled {
 			continue
 		}
-		if onPath(t.Command) || isOwned(filepath.Join(linkDir, linkFileName(t.Prefix, runtime.GOOS)), clauPath) {
+		if name == "claude" || onPath(t.Command) || isOwned(filepath.Join(linkDir, linkFileName(t.Prefix, runtime.GOOS)), clauPath) {
 			tools = append(tools, completionTool{Name: name, Prefix: t.Prefix})
 		}
 	}

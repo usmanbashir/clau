@@ -244,9 +244,20 @@ func writeLink(goos, dir, name, clauPath string) error {
 	return os.Symlink(clauPath, path)
 }
 
+// linkCurrent reports whether the link or shim at path is what writeLink
+// would write there for name.
+func linkCurrent(goos, path, name, clauPath string) bool {
+	if goos == "windows" {
+		data, err := os.ReadFile(path)
+		return err == nil && string(data) == shimContent(clauPath, name)
+	}
+	target, err := os.Readlink(path)
+	return err == nil && target == clauPath
+}
+
 // syncLinks brings dir in line with cfg. A command whose binary installed
 // rejects is neither created nor pruned, so a transient PATH can't wipe
-// existing links.
+// existing links; one clau already made is still repointed at clauPath.
 func syncLinks(cfg Config, dir, clauPath, goos string, force bool, installed func(command string) bool) (linkReport, error) {
 	var rep linkReport
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -258,46 +269,38 @@ func syncLinks(cfg Config, dir, clauPath, goos string, force bool, installed fun
 	for _, e := range linkEntries(cfg) {
 		name := e.Name
 		desired[name] = true
+		path := filepath.Join(dir, linkFileName(name, goos))
 		if !installed(e.Command) {
 			// The tool's own binary is reported once, under the tool;
 			// a profile's binary is reported under the profile's command.
-			label := name
+			label, report := name, true
 			if e.Command == cfg.Tools[e.Tool].Command {
-				if reported[e.Tool] {
-					continue
-				}
+				label, report = e.Tool, !reported[e.Tool]
 				reported[e.Tool] = true
-				label = e.Tool
 			}
-			rep.Missing = append(rep.Missing, fmt.Sprintf("%s: `%s` not found on PATH", label, e.Command))
-			continue
+			if report {
+				rep.Missing = append(rep.Missing, fmt.Sprintf("%s: `%s` not found on PATH", label, e.Command))
+			}
+			if !isOwned(path, clauPath) || linkCurrent(goos, path, name, clauPath) {
+				continue
+			}
 		}
-		path := filepath.Join(dir, linkFileName(name, goos))
 		if foreign := foreignInPath(name, dir, clauPath, goos); foreign != "" && !force {
 			rep.Skipped = append(rep.Skipped, fmt.Sprintf("%s (collides with %s)", name, foreign))
 			continue
 		}
-		if fi, err := os.Lstat(path); err == nil {
+		if _, err := os.Lstat(path); err == nil {
 			if isOwned(path, clauPath) {
-				if target, err := os.Readlink(path); err == nil && target == clauPath && goos != "windows" {
+				if linkCurrent(goos, path, name, clauPath) {
 					rep.Kept = append(rep.Kept, name)
 					linked[e.Tool] = true
 					continue
-				}
-				if goos == "windows" {
-					data, _ := os.ReadFile(path)
-					if string(data) == shimContent(clauPath, name) {
-						rep.Kept = append(rep.Kept, name)
-						linked[e.Tool] = true
-						continue
-					}
 				}
 				// Owned but stale target: recreate below.
 			} else if !force {
 				rep.Skipped = append(rep.Skipped, fmt.Sprintf("%s (existing file at %s)", name, path))
 				continue
 			}
-			_ = fi
 		}
 		if err := writeLink(goos, dir, name, clauPath); err != nil {
 			return rep, fmt.Errorf("creating %s: %w", path, err)

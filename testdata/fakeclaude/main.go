@@ -10,6 +10,8 @@
 //	BIN\t<name>                  (os.Args[0]'s basename, .exe trimmed)
 //	ARGV\t<arg0>\t<arg1>\t...    (bare "ARGV" when launched with no args)
 //	ENV\t<name>=<value>           (one line per ANTHROPIC_* or CLAU_FAKE_* env var)
+//
+// It prints $CLAU_FAKE_STDOUT, for the tools clau reads a model list from.
 package main
 
 import (
@@ -39,4 +41,5 @@ func main() {
 	if err := os.WriteFile(os.Getenv("CLAU_TEST_OUT"), []byte(b.String()), 0o644); err != nil {
 		panic(err)
 	}
+	os.Stdout.WriteString(os.Getenv("CLAU_FAKE_STDOUT"))
 }

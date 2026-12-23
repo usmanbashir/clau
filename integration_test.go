@@ -851,6 +851,7 @@ func TestIntegrationToolShortcuts(t *testing.T) {
 		{"xs4", []string{"hi"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\thi"},
 		{"x4", nil, "codex", "-c\tmodel_reasoning_effort=xhigh"},
 		{"xs4", []string{"-m", "other"}, "codex", "-c\tmodel_reasoning_effort=xhigh\t-m\tother"},
+		{"xs4", []string{"-c", "model=other"}, "codex", "-c\tmodel_reasoning_effort=xhigh\t-c\tmodel=other"},
 		{"an2", nil, "agy", "--model\tgemini-4-neon\t--effort\tmedium"},
 		{"po3", []string{"hi"}, "fakeagent", "chat\t--model\tanthropic/claude-opus-5-5\t--thinking\thigh\thi"},
 		{"x", []string{"s4", "fix it"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\tfix it"},
@@ -1118,5 +1119,83 @@ model_flag = "--model"
 		if strings.Contains(out, absent) {
 			t.Errorf("script has %q:\n%s", absent, out)
 		}
+	}
+}
+
+// TestIntegrationCompletionsKeepClaude: c completes whenever Claude Code
+// is enabled, as in v0.5, even if the script is generated before claude is
+// on PATH and c isn't linked in the default directory.
+func TestIntegrationCompletionsKeepClaude(t *testing.T) {
+	bin := buildClau(t)
+	home := t.TempDir()
+	for cfg, want := range map[string]bool{
+		"":                                  true,
+		"[tools.claude]\nenabled = false\n": false,
+	} {
+		cmd, _ := shortcutCmd(t, bin, "clau", cfg, "completions", "fish")
+		cmd.Env = append(cmd.Env, "PATH="+home, "HOME="+home, "USERPROFILE="+home)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("completions: %v", err)
+		}
+		if got := strings.Contains(string(out), "--tool claude"); got != want {
+			t.Errorf("config %q: claude registered = %v, want %v:\n%s", cfg, got, want, out)
+		}
+		if strings.Contains(string(out), "--tool codex") {
+			t.Errorf("config %q: codex is neither installed nor linked:\n%s", cfg, out)
+		}
+	}
+}
+
+// TestIntegrationProjectDisabledTool: `clau link` reads the global config
+// only, so it can't be the advice when the project turned the tool off.
+func TestIntegrationProjectDisabledTool(t *testing.T) {
+	bin := buildClau(t)
+	off := "[tools.codex]\nenabled = false\n"
+	for _, c := range []struct{ name, global, want string }{
+		{"project only", projectGlobal, "codex is disabled by the project's .clau.toml ([tools.codex] enabled = false); CLAU_NO_PROJECT=1 skips it"},
+		{"global too", projectGlobal + off, "codex is disabled ([tools.codex] enabled = false); run `clau link` to remove its commands"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, proj := writeProject(t, off)
+			state := t.TempDir()
+			seedTrust(t, state, proj)
+			out, err, rec := runInProject(t, bin, dir, c.global, state, nil, "x4")
+			if err == nil || rec.bin != "" {
+				t.Fatalf("x4 launched %q, want an error", rec.bin)
+			}
+			if !strings.Contains(out, c.want) {
+				t.Errorf("output must contain %q, got:\n%s", c.want, out)
+			}
+		})
+	}
+}
+
+// TestIntegrationInitUsesConfiguredCodex: init asks the Codex the config
+// names, as doctor does; a config that doesn't load can't name one.
+func TestIntegrationInitUsesConfiguredCodex(t *testing.T) {
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	codex := filepath.Join(fakeClaudeDir, "fakeagent"+exe)
+	for _, c := range []struct {
+		name, cfg string
+		seeded    bool
+	}{
+		{"configured", fmt.Sprintf("[tools.codex]\ncommand = %q\n", codex), true},
+		{"broken config", "nonsense = 1\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd, _ := shortcutCmd(t, buildClau(t), "clau", c.cfg, "init", "--print")
+			cmd.Env = append(cmd.Env, "PATH="+t.TempDir(), "CLAU_FAKE_STDOUT="+codexCatalogFixture)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("init --print: %v", err)
+			}
+			if got := strings.Contains(string(out), "# From "+codex+" debug models:\n#a = \"gpt-6.3-astra\"\n"); got != c.seeded {
+				t.Errorf("seeded = %v, want %v:\n%s", got, c.seeded, out)
+			}
+		})
 	}
 }

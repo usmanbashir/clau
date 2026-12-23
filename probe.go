@@ -65,7 +65,7 @@ func modelFindings(cfg Config, run runner, installed func(string) bool) []findin
 	if t := cfg.Tools["codex"]; t.Enabled && (len(t.Models) > 0 || t.DefaultModel != "") && installed(t.Command) {
 		fs = append(fs, codexFindings(cfg, run)...)
 	}
-	if t := cfg.Tools["agy"]; t.Enabled && len(t.Models) > 0 && installed(t.Command) {
+	if t := cfg.Tools["agy"]; t.Enabled && (len(t.Models) > 0 || t.DefaultModel != "") && installed(t.Command) {
 		fs = append(fs, agyFindings(cfg, run)...)
 	}
 	return fs
@@ -173,6 +173,17 @@ func codexFindings(cfg Config, run runner) []finding {
 // agyLevels are the efforts `agy models` suffixes its slugs with.
 var agyLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
+// cutAgyLevel splits a slug that names its own effort into the base slug
+// and that effort, "" when it names none.
+func cutAgyLevel(slug string) (base, level string) {
+	for _, l := range agyLevels {
+		if b, ok := strings.CutSuffix(slug, "-"+l); ok {
+			return b, l
+		}
+	}
+	return slug, ""
+}
+
 func agyFindings(cfg Config, run runner) []finding {
 	t := cfg.Tools["agy"]
 	out, err := run(t.Command, "models")
@@ -187,22 +198,43 @@ func agyFindings(cfg Config, run runner) []finding {
 		listed[word] = true
 	}
 	var fs []finding
+	// check reports on what (a letter or default_model) naming model, whose
+	// effort tokens are letter's.
+	check := func(what, letter, model string) {
+		efforts := letterEfforts(cfg, "agy", letter)
+		if slices.ContainsFunc(agyLevels, func(level string) bool { return listed[model+"-"+level] }) {
+			for _, e := range efforts {
+				if !listed[model+"-"+e.level] {
+					fs = append(fs, finding{"warn", fmt.Sprintf(
+						"agy: %s%s asks %s for effort %q, which agy models doesn't list; agy drops the chosen model for an unsupported effort",
+						t.Prefix, e.token, model, e.level)})
+				}
+			}
+			return
+		}
+		if !listed[model] {
+			fs = append(fs, finding{"warn", fmt.Sprintf("agy: %s isn't in agy's model list", what)})
+			return
+		}
+		base, own := cutAgyLevel(model)
+		var clash []string
+		for _, e := range efforts {
+			if own != "" && e.level != own {
+				clash = append(clash, t.Prefix+e.token)
+			}
+		}
+		if len(clash) > 0 {
+			fs = append(fs, finding{"warn", fmt.Sprintf(
+				"agy: %s already names an effort, so %s make agy drop the model; use %s and let the digit pick the effort",
+				what, strings.Join(clash, ", "), base)})
+		}
+	}
 	for _, letter := range sortedKeys(t.Models) {
 		model := t.Models[letter].Model
-		suffixed := slices.ContainsFunc(agyLevels, func(level string) bool { return listed[model+"-"+level] })
-		if !suffixed {
-			if !listed[model] {
-				fs = append(fs, finding{"warn", fmt.Sprintf("agy: letter %s (%s) isn't in agy's model list", letter, model)})
-			}
-			continue
-		}
-		for _, e := range letterEfforts(cfg, "agy", letter) {
-			if !listed[model+"-"+e.level] {
-				fs = append(fs, finding{"warn", fmt.Sprintf(
-					"agy: %s%s asks %s for effort %q, which agy models doesn't list; agy drops the chosen model for an unsupported effort",
-					t.Prefix, e.token, model, e.level)})
-			}
-		}
+		check(fmt.Sprintf("letter %s (%s)", letter, model), letter, model)
+	}
+	if t.DefaultModel != "" {
+		check("default_model "+t.DefaultModel, "", t.DefaultModel) // the digit-only commands
 	}
 	if len(fs) == 0 {
 		fs = []finding{{"ok", "agy: model letters match agy's model list"}}
