@@ -203,14 +203,14 @@ func TestSyncLinksCaseInsensitiveCollision(t *testing.T) {
 }
 
 func TestShimContent(t *testing.T) {
-	got := shimContent(`C:\bin\clau.exe`, "o5")
-	for _, want := range []string{":: clau-shim", `"C:\bin\clau.exe" run o5 %*`} {
+	got := shimContent(`C:\bin\clau.exe`, "co5")
+	for _, want := range []string{":: clau-shim", `"C:\bin\clau.exe" __as co5 %*`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("shim missing %q:\n%s", want, got)
 		}
 	}
-	bare := shimContent(`C:\bin\clau.exe`, "")
-	if !strings.Contains(bare, `"C:\bin\clau.exe" __launch %*`) {
+	bare := shimContent(`C:\bin\clau.exe`, "c")
+	if !strings.Contains(bare, `"C:\bin\clau.exe" __as c %*`) {
 		t.Errorf("bare shim:\n%s", bare)
 	}
 }
@@ -357,15 +357,41 @@ func TestSyncLinksWindowsWritesShims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "run o5 %*") || !strings.Contains(string(data), ":: clau-shim") {
+	if !strings.Contains(string(data), "__as co5 %*") || !strings.Contains(string(data), ":: clau-shim") {
 		t.Errorf("shim content:\n%s", data)
 	}
 	bare, err := os.ReadFile(filepath.Join(dir, "c.cmd"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(bare), "__launch %*") {
+	if !strings.Contains(string(bare), "__as c %*") {
 		t.Errorf("bare shim content:\n%s", bare)
+	}
+}
+
+// TestSyncLinksRewritesLegacyShims: a v0.5 shim calls `run o5`, which
+// is Claude-only; the next link rewrites it to the `__as` form.
+func TestSyncLinksRewritesLegacyShims(t *testing.T) {
+	clauPath := filepath.Join(t.TempDir(), "clau.exe")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	legacy := "@echo off\r\n:: clau-shim\r\n\"" + clauPath + "\" run o5 %*\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "co5.cmd"), []byte(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := syncLinks(defaultConfig(), dir, clauPath, "windows", false, onPathOnly("claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rep.Created, "co5") {
+		t.Errorf("co5 not rewritten: %+v", rep)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "co5.cmd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "__as co5") {
+		t.Errorf("co5.cmd after link:\n%s", data)
 	}
 }
 

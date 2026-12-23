@@ -30,14 +30,14 @@ var reservedVerbs = map[string]bool{
 	"link": true, "unlink": true, "list": true, "show": true, "run": true,
 	"init": true, "trust": true, "untrust": true,
 	"doctor": true, "completions": true,
-	"version": true, "help": true, "__launch": true,
+	"version": true, "help": true, "__launch": true, "__as": true,
 }
 
 type action struct {
-	kind  string // "management", "launch", "named", "badname"
-	verb  string
-	token string
-	args  []string
+	kind string // "management", "launch" (clau's own launcher), "command" (any other name)
+	verb string
+	name string // the invoked command name, for kind "command"
+	args []string
 }
 
 func invocationName(argv0 string) string {
@@ -49,29 +49,65 @@ func invocationName(argv0 string) string {
 	return name
 }
 
+// dispatch classifies an invocation without reading config, so
+// management verbs work with a broken config. Every name but clau is a
+// tool's command, classified by runCommand once config is loaded.
 func dispatch(name string, args []string) action {
-	switch {
-	case name == "clau":
-		if len(args) > 0 {
-			verb := args[0]
-			switch verb {
-			case "--help", "-h":
-				verb = "help"
-			case "--version", "-v":
-				verb = "version"
-			}
-			if reservedVerbs[verb] {
-				return action{kind: "management", verb: verb, args: args[1:]}
-			}
-		}
-		return action{kind: "launch", args: args}
-	case name == "c":
-		return action{kind: "launch", args: args}
-	case strings.HasPrefix(name, "c"):
-		return action{kind: "named", token: name[1:], args: args}
-	default:
-		return action{kind: "badname"}
+	if name != "clau" {
+		return action{kind: "command", name: name, args: args}
 	}
+	if len(args) > 0 {
+		verb := args[0]
+		switch verb {
+		case "--help", "-h":
+			verb = "help"
+		case "--version", "-v":
+			verb = "version"
+		}
+		if reservedVerbs[verb] {
+			return action{kind: "management", verb: verb, args: args[1:]}
+		}
+	}
+	return action{kind: "launch", args: args}
+}
+
+// toolForCommand maps a command name to the tool whose prefix is its first
+// letter (an enabled tool wins over a disabled one with that prefix) and the
+// token after it ("" for the bare prefix). ok is false when no tool has that prefix.
+func toolForCommand(cfg Config, name string) (t Tool, token string, ok bool) {
+	if name == "" {
+		return Tool{}, "", false
+	}
+	for _, n := range cfg.toolNames() {
+		candidate := cfg.Tools[n]
+		if candidate.Prefix != name[:1] {
+			continue
+		}
+		if candidate.Enabled {
+			return candidate, name[1:], true
+		}
+		if !ok {
+			t, token, ok = candidate, name[1:], true
+		}
+	}
+	return t, token, ok
+}
+
+// resolveArg reads `clau <arg>`, `clau run <arg>` and `clau show <arg>`:
+// the Claude token first, then a full command name with a non-empty token.
+func resolveArg(cfg Config, arg string) (TokenResolution, bool, error) {
+	if res, found, err := resolveToken(cfg, "claude", arg); found || err != nil {
+		return res, found, err
+	}
+	t, token, ok := toolForCommand(cfg, arg)
+	if !ok || token == "" {
+		return TokenResolution{}, false, nil
+	}
+	return resolveToken(cfg, t.Name, token)
+}
+
+func disabledErr(t Tool) error {
+	return fmt.Errorf("%s is disabled ([tools.%s] enabled = false); run `clau link` to remove its commands", t.Name, t.Name)
 }
 
 func fatal(format string, a ...any) {
@@ -112,20 +148,77 @@ func mustLoadEffectiveConfig() Config {
 }
 
 func launch(cfg Config, res TokenResolution, extra []string) {
+	if t := cfg.Tools[res.Tool]; !t.Enabled {
+		fatal("%v", disabledErr(t))
+	}
 	l := buildLaunch(cfg, res, extra)
 	if err := execTool(l); err != nil {
 		fatal("cannot exec %q: %v (is it on PATH?)", l.Target, err)
 	}
 }
 
-func runLauncher(args []string) {
+// runCommand launches a tool's command: argv[0] of a link, or the name
+// a Windows shim passes to `clau __as`.
+func runCommand(name string, args []string) {
 	cfg := mustLoadEffectiveConfig()
+	t, token, ok := toolForCommand(cfg, name)
+	if !ok {
+		var prefixes []string
+		for _, n := range cfg.toolNames() {
+			if cfg.Tools[n].Enabled {
+				prefixes = append(prefixes, cfg.Tools[n].Prefix)
+			}
+		}
+		fatal("unrecognized invocation name %q; expected clau or a tool prefix (%s)", name, strings.Join(prefixes, ", "))
+	}
+	if !t.Enabled {
+		fatal("%v", disabledErr(t))
+	}
+	if token == "" {
+		runLauncher(cfg, t.Name, args)
+		return
+	}
+	res, found, err := resolveToken(cfg, t.Name, token)
+	if err != nil {
+		fatal("%v", err)
+	}
+	if !found {
+		fatal("shortcut %q no longer exists in config; run `clau list` to see shortcuts, `clau link` to sync commands", token)
+	}
+	launch(cfg, res, args)
+}
+
+// runLauncher is a bare prefix's argument-style launcher: "--" forces
+// passthrough, a first arg that is one of tool's tokens launches it, and
+// anything else passes through.
+func runLauncher(cfg Config, tool string, args []string) {
 	if len(args) > 0 {
 		if args[0] == "--" {
-			launch(cfg, TokenResolution{Tool: "claude"}, args[1:])
+			launch(cfg, TokenResolution{Tool: tool}, args[1:])
 			return
 		}
-		res, found, err := resolveToken(cfg, "claude", args[0])
+		res, found, err := resolveToken(cfg, tool, args[0])
+		if err != nil {
+			fatal("%v", err)
+		}
+		if found {
+			launch(cfg, res, args[1:])
+			return
+		}
+	}
+	launch(cfg, TokenResolution{Tool: tool}, args)
+}
+
+// runClau is `clau [args]` without a verb: a first arg resolveArg reads
+// launches that, anything else passes through to Claude Code.
+func runClau(args []string) {
+	cfg := mustLoadEffectiveConfig()
+	if len(args) > 0 && args[0] == "--" {
+		launch(cfg, TokenResolution{Tool: "claude"}, args[1:])
+		return
+	}
+	if len(args) > 0 {
+		res, found, err := resolveArg(cfg, args[0])
 		if err != nil {
 			fatal("%v", err)
 		}
@@ -137,24 +230,12 @@ func runLauncher(args []string) {
 	launch(cfg, TokenResolution{Tool: "claude"}, args)
 }
 
-func runNamed(token string, args []string) {
-	cfg := mustLoadEffectiveConfig()
-	res, found, err := resolveToken(cfg, "claude", token)
-	if err != nil {
-		fatal("%v", err)
-	}
-	if !found {
-		fatal("shortcut %q no longer exists in config; run `clau list` to see shortcuts, `clau link` to sync commands", token)
-	}
-	launch(cfg, res, args)
-}
-
 func cmdRun(args []string) {
 	if len(args) == 0 {
 		fatal("run requires a shortcut token; see `clau list`")
 	}
 	cfg := mustLoadEffectiveConfig()
-	res, found, err := resolveToken(cfg, "claude", args[0])
+	res, found, err := resolveArg(cfg, args[0])
 	if err != nil {
 		fatal("%v", err)
 	}
@@ -176,8 +257,13 @@ func runManagement(verb string, args []string) {
 		cmdShow(args)
 	case "run":
 		cmdRun(args)
-	case "__launch":
-		runLauncher(args)
+	case "__launch": // v0.5 shims: the Claude launcher
+		runLauncher(mustLoadEffectiveConfig(), "claude", args)
+	case "__as": // shims: run as the named command
+		if len(args) == 0 {
+			fatal("usage: clau __as <command> [args...]")
+		}
+		runCommand(args[0], args[1:])
 	case "init":
 		cmdInit(args)
 	case "trust":
@@ -201,11 +287,9 @@ func main() {
 	case "management":
 		runManagement(a.verb, a.args)
 	case "launch":
-		runLauncher(a.args)
-	case "named":
-		runNamed(a.token, a.args)
-	default:
-		fatal("unrecognized invocation name %q; expected clau, c, or c<token>", invocationName(os.Args[0]))
+		runClau(a.args)
+	case "command":
+		runCommand(a.name, a.args)
 	}
 }
 

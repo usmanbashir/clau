@@ -652,19 +652,29 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			name := strings.TrimSuffix(e.Name(), ".cmd")
-			if name == "clau" {
+			if name == "clau" || name == "" {
 				continue
 			}
 			path := filepath.Join(dir, e.Name())
 			if !isOwned(path, clauPath) {
 				continue
 			}
-			token := strings.TrimPrefix(name, "c")
-			if token == "" {
-				continue
+			t, token, ok := toolForCommand(cfg, name)
+			why := ""
+			switch {
+			case !ok:
+				why = fmt.Sprintf("no tool uses the prefix %q", name[:1])
+			case !t.Enabled:
+				why = t.Name + " is disabled"
+			case token == "":
+				// The bare prefix: the tool's launcher.
+			default:
+				if _, found, err := resolveToken(cfg, t.Name, token); !found || err != nil {
+					why = fmt.Sprintf("token %q no longer resolves", token)
+				}
 			}
-			if _, found, err := resolveToken(cfg, "claude", token); !found || err != nil {
-				fs = append(fs, finding{"warn", fmt.Sprintf("stale link %s (token %q no longer resolves); run `clau link`", e.Name(), token)})
+			if why != "" {
+				fs = append(fs, finding{"warn", fmt.Sprintf("stale link %s (%s); run `clau link`", e.Name(), why)})
 			}
 		}
 	}

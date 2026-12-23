@@ -101,6 +101,59 @@ func TestDoctorLinkDirThroughSymlink(t *testing.T) {
 	}
 }
 
+// TestDoctorStaleLinksAcrossTools: each owned link is checked against
+// the tool its prefix names.
+func TestDoctorStaleLinksAcrossTools(t *testing.T) {
+	clauPath := fakeClauBinary(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"c", "x", "xs4", "xq", "zq", "x4"} {
+		if err := writeLink(runtime.GOOS, dir, name, clauPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := func(cfg Config) map[string]string {
+		got := map[string]string{}
+		for _, f := range doctorFindings(cfg, nil, dir, clauPath, runtime.GOOS) {
+			if rest, ok := strings.CutPrefix(f.Msg, "stale link "); ok {
+				name, _, _ := strings.Cut(rest, " ")
+				got[strings.TrimSuffix(name, ".cmd")] = f.Level + " " + f.Msg
+			}
+		}
+		return got
+	}
+
+	cfg := defaultConfig()
+	cfg.Tools["codex"].Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	got := stale(cfg)
+	for _, name := range []string{"c", "x", "xs4", "x4"} {
+		if msg, ok := got[name]; ok {
+			t.Errorf("%s reported stale: %s", name, msg)
+		}
+	}
+	for name, want := range map[string]string{
+		"xq": `(token "q" no longer resolves); run ` + "`clau link`",
+		"zq": `(no tool uses the prefix "z"); run ` + "`clau link`",
+	} {
+		if msg := got[name]; !strings.HasPrefix(msg, "warn ") || !strings.Contains(msg, want) {
+			t.Errorf("%s: finding = %q, want a warn containing %q", name, msg, want)
+		}
+	}
+
+	codex := cfg.Tools["codex"]
+	codex.Enabled = false
+	cfg.Tools["codex"] = codex
+	got = stale(cfg)
+	for _, name := range []string{"x", "xs4", "x4", "xq"} {
+		if msg := got[name]; !strings.HasPrefix(msg, "warn ") || !strings.Contains(msg, "(codex is disabled)") {
+			t.Errorf("codex disabled: %s finding = %q, want a warn containing %q", name, msg, "(codex is disabled)")
+		}
+	}
+	if msg, ok := got["c"]; ok {
+		t.Errorf("c reported stale: %s", msg)
+	}
+}
+
 func TestDoctorConfigError(t *testing.T) {
 	fs := doctorFindings(Config{}, errors.New("boom at line 3"), t.TempDir(), "/x/clau", "linux")
 	if len(fs) != 1 || fs[0].Level != "fail" || !strings.Contains(fs[0].Msg, "boom") {

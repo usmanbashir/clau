@@ -79,12 +79,10 @@ func clauExecutable() (string, error) {
 
 const shimMarker = ":: clau-shim"
 
-func shimContent(clauPath, token string) string {
-	invoke := "__launch"
-	if token != "" {
-		invoke = "run " + token
-	}
-	return "@echo off\r\n" + shimMarker + "\r\n\"" + clauPath + "\" " + invoke + " %*\r\n"
+// shimContent is a Windows .cmd shim that runs clau as the command name,
+// as a symlink named name does elsewhere.
+func shimContent(clauPath, name string) string {
+	return "@echo off\r\n" + shimMarker + "\r\n\"" + clauPath + "\" __as " + name + " %*\r\n"
 }
 
 // isOwned reports whether path is a link or shim created by clau.
@@ -241,8 +239,7 @@ func writeLink(goos, dir, name, clauPath string) error {
 	path := filepath.Join(dir, linkFileName(name, goos))
 	_ = os.Remove(path)
 	if goos == "windows" {
-		token := strings.TrimPrefix(name, "c")
-		return os.WriteFile(path, []byte(shimContent(clauPath, token)), 0o755)
+		return os.WriteFile(path, []byte(shimContent(clauPath, name)), 0o755)
 	}
 	return os.Symlink(clauPath, path)
 }
@@ -289,7 +286,7 @@ func syncLinks(cfg Config, dir, clauPath, goos string, force bool, installed fun
 				}
 				if goos == "windows" {
 					data, _ := os.ReadFile(path)
-					if string(data) == shimContent(clauPath, strings.TrimPrefix(name, "c")) {
+					if string(data) == shimContent(clauPath, name) {
 						rep.Kept = append(rep.Kept, name)
 						linked[e.Tool] = true
 						continue

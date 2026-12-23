@@ -24,11 +24,13 @@ func TestMain(m *testing.M) {
 	os.Exit(runIntegrationTests(m))
 }
 
-// runIntegrationTests builds clau and the fake `claude` (see
+// runIntegrationTests builds clau and the fake agent (see
 // testdata/fakeclaude) once into a shared temp dir, then runs the test
-// suite. It's a separate function from TestMain so the `defer
-// os.RemoveAll` actually runs: os.Exit skips deferred calls, so TestMain
-// itself must not defer anything.
+// suite. The fake is built as `claude` and copied to `codex`, `agy` and
+// `fakeagent`, the commands the tests' tools run. It's a separate
+// function from TestMain so the `defer os.RemoveAll` actually runs:
+// os.Exit skips deferred calls, so TestMain itself must not defer
+// anything.
 func runIntegrationTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "clau-integration")
 	if err != nil {
@@ -37,21 +39,32 @@ func runIntegrationTests(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 
-	clauBin = filepath.Join(dir, "clau")
-	fakeClaudeName := "claude"
+	exe := ""
 	if runtime.GOOS == "windows" {
-		clauBin += ".exe"
-		fakeClaudeName = "claude.exe"
+		exe = ".exe"
 	}
+	clauBin = filepath.Join(dir, "clau"+exe)
 	fakeClaudeDir = dir
 
 	if out, err := exec.Command("go", "build", "-o", clauBin, ".").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build clau: %v\n%s", err, out)
 		return 1
 	}
-	if out, err := exec.Command("go", "build", "-o", filepath.Join(fakeClaudeDir, fakeClaudeName), "./testdata/fakeclaude").CombinedOutput(); err != nil {
+	fake := filepath.Join(fakeClaudeDir, "claude"+exe)
+	if out, err := exec.Command("go", "build", "-o", fake, "./testdata/fakeclaude").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build fake claude: %v\n%s", err, out)
 		return 1
+	}
+	data, err := os.ReadFile(fake)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	for _, name := range []string{"codex", "agy", "fakeagent"} {
+		if err := os.WriteFile(filepath.Join(fakeClaudeDir, name+exe), data, 0o755); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
 
 	return m.Run()
@@ -65,11 +78,40 @@ func buildClau(t *testing.T) string {
 }
 
 type recorded struct {
+	bin  string // the name the fake agent ran as, e.g. "codex"
 	argv []string
 	env  map[string]string
 }
 
-func runShortcut(t *testing.T, bin, invokeAs, configTOML string, args ...string) recorded {
+// parseRecorded reads the fake agent's output file (see
+// testdata/fakeclaude). The zero recorded, with an empty env, means it
+// never ran.
+func parseRecorded(outFile string) (recorded, bool) {
+	rec := recorded{env: map[string]string{}}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		return rec, false
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Split(line, "\t")
+		switch fields[0] {
+		case "BIN":
+			rec.bin = fields[1]
+		case "ARGV":
+			rec.argv = fields[1:]
+		case "ENV":
+			k, v, _ := strings.Cut(fields[1], "=")
+			rec.env[k] = v
+		}
+	}
+	return rec, true
+}
+
+// shortcutCmd sets up a run of bin invoked as invokeAs ("" or "clau" runs
+// bin itself; any other name is a symlink to it, skipped on Windows), with
+// configTOML as the global config and the fake agents on PATH. It returns
+// the command and the file the fake agent writes.
+func shortcutCmd(t *testing.T, bin, invokeAs, configTOML string, args ...string) (*exec.Cmd, string) {
 	t.Helper()
 	dir := t.TempDir()
 	outFile := filepath.Join(dir, "out.txt")
@@ -89,33 +131,43 @@ func runShortcut(t *testing.T, bin, invokeAs, configTOML string, args ...string)
 	}
 	cmd := exec.Command(target, args...)
 	cmd.Env = append(os.Environ(),
-		// The fake claude lives in the shared dir built once by TestMain,
+		// The fake agents live in the shared dir built once by TestMain,
 		// not in this test's own per-run dir.
 		"PATH="+fakeClaudeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"CLAU_TEST_OUT="+outFile,
 		"CLAU_CONFIG="+cfgFile,
 		"CLAU_NO_PROJECT=1",
 	)
+	return cmd, outFile
+}
+
+func runShortcut(t *testing.T, bin, invokeAs, configTOML string, args ...string) recorded {
+	t.Helper()
+	cmd, outFile := shortcutCmd(t, bin, invokeAs, configTOML, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("run %s %v: %v\n%s", target, args, err, out)
+		t.Fatalf("run %s %v: %v\n%s", cmd.Path, args, err, out)
 	}
-	data, err := os.ReadFile(outFile)
-	if err != nil {
-		t.Fatalf("fake claude never ran: %v\n%s", err, out)
-	}
-	rec := recorded{env: map[string]string{}}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		fields := strings.Split(line, "\t")
-		switch fields[0] {
-		case "ARGV":
-			rec.argv = fields[1:]
-		case "ENV":
-			k, v, _ := strings.Cut(fields[1], "=")
-			rec.env[k] = v
-		}
+	rec, ran := parseRecorded(outFile)
+	if !ran {
+		t.Fatalf("fake agent never ran\n%s", out)
 	}
 	return rec
+}
+
+// runShortcutFails is runShortcut for a run that must fail: it returns
+// the combined output, and fails the test on exit 0 or if an agent ran.
+func runShortcutFails(t *testing.T, bin, invokeAs, configTOML string, args ...string) string {
+	t.Helper()
+	cmd, outFile := shortcutCmd(t, bin, invokeAs, configTOML, args...)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("run %s %v: want failure, got exit 0\n%s", cmd.Path, args, out)
+	}
+	if rec, ran := parseRecorded(outFile); ran {
+		t.Errorf("run %s %v failed, but %s ran: %+v", cmd.Path, args, rec.bin, rec)
+	}
+	return string(out)
 }
 
 const integrationConfig = `
@@ -238,8 +290,8 @@ func TestIntegrationBrokenConfigFailsEvenOnPassthrough(t *testing.T) {
 
 // runInProject runs bin with cwd set to dir, CLAU_CONFIG pointing at a
 // global config written from globalTOML, XDG_STATE_HOME at state, and
-// the fake claude on PATH. It returns combined output, the error, and
-// whatever the fake claude recorded (zero recorded if it never ran).
+// the fake agents on PATH. It returns combined output, the error, and
+// whatever the fake agent recorded (zero recorded if it never ran).
 func runInProject(t *testing.T, bin, dir, globalTOML, state string, extraEnv []string, args ...string) (string, error, recorded) {
 	t.Helper()
 	outFile := filepath.Join(t.TempDir(), "out.txt")
@@ -257,19 +309,7 @@ func runInProject(t *testing.T, bin, dir, globalTOML, state string, extraEnv []s
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
-	rec := recorded{env: map[string]string{}}
-	if data, rerr := os.ReadFile(outFile); rerr == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			fields := strings.Split(line, "\t")
-			switch fields[0] {
-			case "ARGV":
-				rec.argv = fields[1:]
-			case "ENV":
-				k, v, _ := strings.Cut(fields[1], "=")
-				rec.env[k] = v
-			}
-		}
-	}
+	rec, _ := parseRecorded(outFile)
 	return string(out), err, rec
 }
 
@@ -730,4 +770,172 @@ func lineContaining(out, substr string) string {
 		}
 	}
 	return ""
+}
+
+const toolsConfig = `
+[tools.codex.models]
+s = "gpt-6.2-sol"
+[tools.agy.models]
+n = "gemini-4-neon"
+[tools.pi]
+command = "fakeagent"
+prefix = "p"
+model_flag = "--model"
+effort_flag = "--thinking"
+args = ["chat"]
+[tools.pi.models]
+o = "anthropic/claude-opus-5-5"
+`
+
+// launchCase is one run through runShortcut: the name clau is invoked
+// as, its args, and the agent and argv (tab-joined) that must come out.
+type launchCase struct {
+	invokeAs  string
+	args      []string
+	bin, argv string
+}
+
+// checkLaunches runs each case in its own subtest, so runShortcut's
+// Windows skip for a symlink name skips only that case.
+func checkLaunches(t *testing.T, cfg string, cases []launchCase) {
+	t.Helper()
+	bin := buildClau(t)
+	for _, c := range cases {
+		t.Run(strings.Join(append([]string{c.invokeAs}, c.args...), " "), func(t *testing.T) {
+			rec := runShortcut(t, bin, c.invokeAs, cfg, c.args...)
+			if rec.bin != c.bin {
+				t.Errorf("ran %q, want %q", rec.bin, c.bin)
+			}
+			if got := strings.Join(rec.argv, "\t"); got != c.argv {
+				t.Errorf("argv = %q, want %q", got, c.argv)
+			}
+		})
+	}
+}
+
+func TestIntegrationToolShortcuts(t *testing.T) {
+	checkLaunches(t, toolsConfig, []launchCase{
+		{"xs4", []string{"hi"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\thi"},
+		{"x4", nil, "codex", "-c\tmodel_reasoning_effort=xhigh"},
+		{"xs4", []string{"-m", "other"}, "codex", "-c\tmodel_reasoning_effort=xhigh\t-m\tother"},
+		{"an2", nil, "agy", "--model\tgemini-4-neon\t--effort\tmedium"},
+		{"po3", []string{"hi"}, "fakeagent", "chat\t--model\tanthropic/claude-opus-5-5\t--thinking\thigh\thi"},
+		{"x", []string{"s4", "fix it"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\tfix it"},
+		{"x", []string{"fix it"}, "codex", "fix it"},
+		{"x", []string{"--", "s4"}, "codex", "s4"},
+		{"clau", []string{"xs4", "hi"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\thi"},
+		{"clau", []string{"run", "an2"}, "agy", "--model\tgemini-4-neon\t--effort\tmedium"},
+		{"clau", []string{"__as", "xs4", "hi"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\thi"},
+		{"clau", []string{"o5"}, "claude", "--model\topus\t--effort\tmax"},
+		// Before digit-only tokens, c's launcher passed 4 through as a prompt.
+		{"c", []string{"4"}, "claude", "--effort\txhigh"},
+		{"clau", []string{"__as", "c", "4"}, "claude", "--effort\txhigh"},
+		{"clau", []string{"__as", "x", "s4", "fix it"}, "codex", "-m\tgpt-6.2-sol\t-c\tmodel_reasoning_effort=xhigh\tfix it"},
+	})
+}
+
+// TestIntegrationPromptStartingWithPrefix: only a word that fully
+// resolves as a token dispatches; prompt text that starts with a tool's
+// letter reaches the agent untouched.
+func TestIntegrationPromptStartingWithPrefix(t *testing.T) {
+	checkLaunches(t, toolsConfig, []launchCase{
+		{"clau", []string{"x marks it"}, "claude", "x marks it"},
+		{"clau", []string{"a quick fix"}, "claude", "a quick fix"},
+		{"x", []string{"a2 broke"}, "codex", "a2 broke"},
+		{"clau", []string{"__as", "x", "a2 broke"}, "codex", "a2 broke"},
+		// c's launcher reads Claude tokens only.
+		{"c", []string{"xs4"}, "claude", "xs4"},
+		{"clau", []string{"__as", "c", "xs4"}, "claude", "xs4"},
+	})
+}
+
+// TestIntegrationLegacyShimVerbs: v0.5 .cmd shims call `__launch` and
+// `run <token>`, and must keep launching until `clau link` rewrites them.
+func TestIntegrationLegacyShimVerbs(t *testing.T) {
+	checkLaunches(t, toolsConfig, []launchCase{
+		{"clau", []string{"__launch", "hi"}, "claude", "hi"},
+		{"clau", []string{"run", "o5"}, "claude", "--model\topus\t--effort\tmax"},
+	})
+}
+
+func TestIntegrationDisabledToolErrors(t *testing.T) {
+	bin := buildClau(t)
+	noCodex := toolsConfig + "[tools.codex]\nenabled = false\n"
+	noClaude := "[tools.claude]\nenabled = false\n"
+	for _, c := range []struct {
+		cfg, want string
+		invokeAs  string
+		args      []string
+	}{
+		{noCodex, "codex is disabled", "xs4", nil},
+		{noCodex, "codex is disabled", "clau", []string{"xs4"}},
+		{noCodex, "codex is disabled", "clau", []string{"__as", "xs4"}},
+		// Passthrough to Claude Code checks it too.
+		{noClaude, "claude is disabled", "clau", []string{"fix it"}},
+	} {
+		t.Run(strings.Join(append([]string{c.invokeAs}, c.args...), " "), func(t *testing.T) {
+			out := runShortcutFails(t, bin, c.invokeAs, c.cfg, c.args...)
+			if !strings.Contains(out, c.want) {
+				t.Errorf("output must contain %q, got:\n%s", c.want, out)
+			}
+		})
+	}
+}
+
+func TestIntegrationUnknownPrefixErrors(t *testing.T) {
+	bin := buildClau(t)
+	for _, c := range []struct {
+		invokeAs string
+		args     []string
+	}{
+		{"zq", nil},
+		{"clau", []string{"__as", "zq"}},
+	} {
+		t.Run(strings.Join(append([]string{c.invokeAs}, c.args...), " "), func(t *testing.T) {
+			out := runShortcutFails(t, bin, c.invokeAs, integrationConfig, c.args...)
+			want := `unrecognized invocation name "zq"; expected clau or a tool prefix (c, a, x)`
+			if !strings.Contains(out, want) {
+				t.Errorf("output must contain %q, got:\n%s", want, out)
+			}
+		})
+	}
+}
+
+// TestIntegrationProjectOnlyTool: a tool that only a trusted project file
+// defines launches by its full command name through `clau`.
+func TestIntegrationProjectOnlyTool(t *testing.T) {
+	bin := buildClau(t)
+	dir, proj := writeProject(t, `
+[tools.kiro]
+command = "fakeagent"
+prefix = "k"
+model_flag = "--model"
+[tools.kiro.models]
+o = "kiro-opus"
+`)
+	state := t.TempDir()
+	seedTrust(t, state, proj)
+	out, err, rec := runInProject(t, bin, dir, projectGlobal, state, nil, "ko", "hi")
+	if err != nil {
+		t.Fatalf("launch failed: %v\n%s", err, out)
+	}
+	if rec.bin != "fakeagent" {
+		t.Errorf("ran %q, want fakeagent", rec.bin)
+	}
+	if got := strings.Join(rec.argv, "\t"); got != "--model\tkiro-opus\thi" {
+		t.Errorf("argv = %q", got)
+	}
+}
+
+// TestIntegrationToolProfileEnv: a profile's env reaches a tool other
+// than Claude Code.
+func TestIntegrationToolProfileEnv(t *testing.T) {
+	bin := buildClau(t)
+	rec := runShortcut(t, bin, "clau", toolsConfig+`
+[tools.codex.profiles.work]
+env = { CLAU_FAKE_HOME = "/srv/codex-work" }
+`, "__as", "xwork")
+	if rec.bin != "codex" || rec.env["CLAU_FAKE_HOME"] != "/srv/codex-work" {
+		t.Errorf("recorded %+v, want codex with CLAU_FAKE_HOME", rec)
+	}
 }
