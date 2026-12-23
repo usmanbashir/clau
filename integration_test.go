@@ -939,3 +939,44 @@ env = { CLAU_FAKE_HOME = "/srv/codex-work" }
 		t.Errorf("recorded %+v, want codex with CLAU_FAKE_HOME", rec)
 	}
 }
+
+func TestIntegrationListTokensForTool(t *testing.T) {
+	bin := buildClau(t)
+	run := func(cfg string, args ...string) (string, error) {
+		t.Helper()
+		cmd, _ := shortcutCmd(t, bin, "clau", cfg, args...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	codex := "1 2 3 4 5 s s1 s2 s3 s4 s5"
+	claude := "1 2 3 4 5 f f1 f2 f3 f4 f5 h h1 h2 h3 h4 h5 o o1 o2 o3 o4 o5 s s1 s2 s3 s4 s5"
+	for _, c := range []struct {
+		name, cfg string
+		args      []string
+		want      string
+	}{
+		{"codex", toolsConfig, []string{"list", "--tokens", "--tool", "codex"}, codex},
+		{"codex disabled", toolsConfig + "[tools.codex]\nenabled = false\n", []string{"list", "--tokens", "--tool", "codex"}, codex},
+		{"claude", toolsConfig, []string{"list", "--tokens"}, claude},
+	} {
+		out, err := run(c.cfg, c.args...)
+		if err != nil {
+			t.Errorf("%s: %v\n%s", c.name, err, out)
+			continue
+		}
+		if want := strings.ReplaceAll(c.want, " ", "\n") + "\n"; out != want {
+			t.Errorf("%s: output = %q, want %q", c.name, out, want)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"list", "--tokens", "--tool", "nope"}, `unknown tool "nope"`},
+		{[]string{"list", "--tool", "codex"}, "usage: clau list [--tokens] [--dir DIR]"},
+	} {
+		if out, err := run(toolsConfig, c.args...); err == nil || !strings.Contains(out, c.want) {
+			t.Errorf("%v: want a failure containing %q, got err=%v:\n%s", c.args, c.want, err, out)
+		}
+	}
+}

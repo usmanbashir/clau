@@ -235,23 +235,31 @@ func TestLoadEffectiveConfigTrustedParseError(t *testing.T) {
 }
 
 func TestProjectDeclarations(t *testing.T) {
-	p := filepath.Join(t.TempDir(), ".clau.toml")
-	body := "[models]\ng = \"glm-5.2\"\n\n[profiles.deploy]\nflags = [\"-p\"]\n"
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	models, profiles, efforts, err := projectDeclarations(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !models["g"] || len(models) != 1 {
-		t.Errorf("models = %v", models)
-	}
-	if !profiles["deploy"] || len(profiles) != 1 {
-		t.Errorf("profiles = %v", profiles)
-	}
-	if efforts {
-		t.Error("no [efforts] table, but efforts reported as declared")
+	// [models] and [profiles] are aliases of [tools.claude.models] and
+	// [tools.claude.profiles]; either spelling declares Claude's.
+	for _, body := range []string{
+		"[models]\ng = \"glm-5.2\"\n\n[profiles.deploy]\nflags = [\"-p\"]\n",
+		"[tools.claude.models]\ng = \"glm-5.2\"\n\n[tools.claude.profiles.deploy]\nflags = [\"-p\"]\n",
+	} {
+		p := filepath.Join(t.TempDir(), ".clau.toml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		decl, err := projectDeclarations(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claude := decl.Tools["claude"]
+		models, profiles := claude.Models, claude.Profiles
+		if !models["g"] || len(models) != 1 {
+			t.Errorf("%q: models = %v", body, models)
+		}
+		if !profiles["deploy"] || len(profiles) != 1 {
+			t.Errorf("%q: profiles = %v", body, profiles)
+		}
+		if decl.Efforts || claude.Efforts {
+			t.Errorf("%q: no [efforts] table, but efforts reported as declared", body)
+		}
 	}
 }
 
@@ -260,19 +268,50 @@ func TestProjectDeclarationsEfforts(t *testing.T) {
 	if err := os.WriteFile(p, []byte("[efforts]\n6 = \"max\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, _, efforts, err := projectDeclarations(p)
+	decl, err := projectDeclarations(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !efforts {
+	if !decl.Efforts {
 		t.Error("[efforts] table not reported as declared")
 	}
 	// An empty table is inert (applyConfigFile keeps the global ladder).
 	if err := os.WriteFile(p, []byte("[efforts]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, efforts, err = projectDeclarations(p); err != nil || efforts {
-		t.Errorf("empty [efforts]: efforts=%v err=%v, want false nil", efforts, err)
+	if decl, err = projectDeclarations(p); err != nil || decl.Efforts {
+		t.Errorf("empty [efforts]: efforts=%v err=%v, want false nil", decl.Efforts, err)
+	}
+}
+
+func TestProjectDeclarationsTools(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".clau.toml")
+	body := `
+[tools.codex.models]
+s = "gpt-6.2-sol"
+[tools.codex.efforts]
+6 = "ultra"
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+
+[tools.kiro]
+prefix = "k"
+model_flag = "--model"
+[tools.kiro.efforts]
+`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decl, err := projectDeclarations(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := projectDecl{Tools: map[string]toolDecl{
+		"codex": {Models: map[string]bool{"s": true}, Profiles: map[string]bool{"rev": true}, Efforts: true},
+		"kiro":  {Models: map[string]bool{}, Profiles: map[string]bool{}},
+	}}
+	if !reflect.DeepEqual(decl, want) {
+		t.Errorf("decl = %+v\nwant   %+v", decl, want)
 	}
 }
 

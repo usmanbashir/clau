@@ -183,10 +183,9 @@ func TestTokenSource(t *testing.T) {
 	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 	cfg.Tools["claude"].Profiles["v2"] = Profile{Model: "opus"}   // global profile ending in a digit
 	cfg.Tools["claude"].Profiles["g3"] = Profile{Model: "sonnet"} // global profile shaped like a project letter's grammar
-	vc := viewContext{cfg: cfg,
-		projModels:   map[string]bool{"g": true},
-		projProfiles: map[string]bool{"rev": true},
-	}
+	vc := viewContext{cfg: cfg, proj: projectDecl{Tools: map[string]toolDecl{
+		"claude": {Models: map[string]bool{"g": true}, Profiles: map[string]bool{"rev": true}},
+	}}}
 	cases := map[string]string{
 		"rev": "project", // declared profile, even if it shadows a global one
 		"g":   "project", // project model letter
@@ -197,18 +196,18 @@ func TestTokenSource(t *testing.T) {
 		"s":   "global",
 	}
 	for token, want := range cases {
-		if got := vc.tokenSource(token); got != want {
+		if got := vc.tokenSource("claude", token); got != want {
 			t.Errorf("tokenSource(%q) = %q, want %q", token, got, want)
 		}
 	}
-	if got := (viewContext{cfg: cfg}).tokenSource("rev"); got != "global" {
+	if got := (viewContext{cfg: cfg}).tokenSource("claude", "rev"); got != "global" {
 		t.Errorf("nil maps must mean global, got %q", got)
 	}
 
 	// A project [efforts] replaces the whole ladder, so every digit token
 	// is project-sourced then, even a digit the global ladder also had;
 	// bare letters and global profiles keep their own provenance.
-	vc.projEfforts = true
+	vc.proj.Efforts = true
 	ladder := map[string]string{
 		"o6":  "project",
 		"o5":  "project", // remapped, not inherited
@@ -221,9 +220,55 @@ func TestTokenSource(t *testing.T) {
 		"rev": "project",
 	}
 	for token, want := range ladder {
-		if got := vc.tokenSource(token); got != want {
+		if got := vc.tokenSource("claude", token); got != want {
 			t.Errorf("tokenSource(%q, efforts) = %q, want %q", token, got, want)
 		}
+	}
+}
+
+func TestTokenSourceAcrossTools(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["codex"].Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	vc := viewContext{cfg: cfg, proj: projectDecl{Tools: map[string]toolDecl{
+		"codex": {Models: map[string]bool{"s": true}},
+	}}}
+	for _, c := range []struct{ tool, token, want string }{
+		{"codex", "s", "project"},
+		{"codex", "s4", "project"},
+		{"codex", "4", "global"},
+		{"claude", "s", "global"},
+		{"claude", "s4", "global"},
+	} {
+		if got := vc.tokenSource(c.tool, c.token); got != c.want {
+			t.Errorf("tokenSource(%q, %q) = %q, want %q", c.tool, c.token, got, c.want)
+		}
+	}
+
+	// The top-level project [efforts] is every tool's ladder, unless a
+	// tool has a ladder of its own.
+	vc.proj.Efforts = true
+	if got := vc.tokenSource("codex", "4"); got != "project" {
+		t.Errorf("x4 under a project [efforts] = %q, want project", got)
+	}
+	codex := cfg.Tools["codex"]
+	codex.Efforts = map[string]string{"1": "low", "4": "xhigh"}
+	vc.cfg.Tools = cloneMap(cfg.Tools)
+	vc.cfg.Tools["codex"] = codex
+	if got := vc.tokenSource("codex", "4"); got != "global" {
+		t.Errorf("x4 with codex's own global ladder = %q, want global", got)
+	}
+	if got := vc.tokenSource("claude", "4"); got != "project" {
+		t.Errorf("c4 under a project [efforts] = %q, want project", got)
+	}
+	vc.proj.Tools["codex"] = toolDecl{Efforts: true}
+	if got := vc.tokenSource("codex", "4"); got != "project" {
+		t.Errorf("x4 with a project [tools.codex.efforts] = %q, want project", got)
+	}
+
+	// Every token of a tool only the project defines is the project's.
+	vc.projTools = map[string]bool{"kiro": true}
+	if got := vc.tokenSource("kiro", "o"); got != "project" {
+		t.Errorf("project-only tool token = %q, want project", got)
 	}
 }
 
@@ -284,6 +329,30 @@ func TestProjectFindingsListsDeclarations(t *testing.T) {
 	}
 }
 
+// Both spellings of Claude's tables read the same; other tools' tables
+// aren't part of this finding.
+func TestProjectFindingsDeclarationSpellings(t *testing.T) {
+	for _, body := range []string{
+		"[models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[profiles.deploy]\nflags=[\"-p\"]\n",
+		"[tools.claude.models]\ng = \"glm-5.2\"\nk = \"kimi\"\n\n[tools.claude.profiles.deploy]\nflags=[\"-p\"]\n" +
+			"[tools.codex.models]\ns = \"gpt-6.2-sol\"\n",
+	} {
+		p := filepath.Join(t.TempDir(), ".clau.toml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range projectFindings(ProjectStatus{Path: p, Trusted: true, Applied: true}, nil, false) {
+			if strings.HasPrefix(f.Msg, "project layer defines") {
+				got = append(got, f.Level+" "+f.Msg)
+			}
+		}
+		if want := "ok project layer defines models: g, k; profiles: deploy"; len(got) != 1 || got[0] != want {
+			t.Errorf("%q: findings = %q, want [%q]", body, got, want)
+		}
+	}
+}
+
 func TestEffortsLegend(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -336,7 +405,7 @@ func TestRowBadges(t *testing.T) {
 		{"unlinkable unlinked", false, false, false, "c gma"},
 	}
 	for _, c := range cases {
-		if got := rowBadges("gma", c.project, c.linkable, c.linked, pal); got != c.want {
+		if got := rowBadges("c gma", c.project, c.linkable, c.linked, pal); got != c.want {
 			t.Errorf("%s: badges = %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -360,13 +429,13 @@ func TestFamilyStates(t *testing.T) {
 	dir := t.TempDir()
 	clauPath := "/nonexistent/clau"
 	vc := viewContext{cfg: cfg, dir: dir, clauPath: clauPath, goos: "linux",
-		globalTokens: map[string]bool{}}
+		globalCmds: map[string]bool{}}
 	for _, tok := range tokensOf(cfg, "claude") {
-		vc.globalTokens[tok] = true
+		vc.globalCmds["c"+tok] = true
 	}
 
 	// Nothing linked yet: linkable but not linked.
-	linkable, linked := familyStates("o", vc)
+	linkable, linked := familyStates("claude", "o", vc)
 	if !linkable || linked {
 		t.Errorf("unlinked family: linkable=%v linked=%v, want true false", linkable, linked)
 	}
@@ -377,22 +446,22 @@ func TestFamilyStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	linkable, linked = familyStates("o", vc)
+	linkable, linked = familyStates("claude", "o", vc)
 	if !linkable || !linked {
 		t.Errorf("linked family: linkable=%v linked=%v, want true true", linkable, linked)
 	}
 
 	// A letter without effort digits is a family of one.
 	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"}
-	vc.globalTokens["k"] = true
-	linkable, linked = familyStates("k", vc)
+	vc.globalCmds["ck"] = true
+	linkable, linked = familyStates("claude", "k", vc)
 	if !linkable || linked {
 		t.Errorf("unlinked k: linkable=%v linked=%v, want true false", linkable, linked)
 	}
 	if err := os.Symlink(clauPath, filepath.Join(dir, "ck")); err != nil {
 		t.Fatal(err)
 	}
-	linkable, linked = familyStates("k", vc)
+	linkable, linked = familyStates("claude", "k", vc)
 	if !linkable || !linked {
 		t.Errorf("linked k: linkable=%v linked=%v, want true true", linkable, linked)
 	}
@@ -401,8 +470,8 @@ func TestFamilyStates(t *testing.T) {
 	// letter, or orphans) are not linkable, but still count as linked:
 	// the badge then shows nothing extra.
 	vc2 := vc
-	vc2.globalTokens = map[string]bool{}
-	linkable, linked = familyStates("o", vc2)
+	vc2.globalCmds = map[string]bool{}
+	linkable, linked = familyStates("claude", "o", vc2)
 	if linkable || !linked {
 		t.Errorf("orphaned family: linkable=%v linked=%v, want false true", linkable, linked)
 	}
@@ -412,14 +481,14 @@ func TestFamilyStates(t *testing.T) {
 	// nothing to warn about, and a missing one is still a warning.
 	vc3 := vc
 	vc3.cfg.Efforts = map[string]string{"6": "max"}
-	linkable, linked = familyStates("o", vc3)
+	linkable, linked = familyStates("claude", "o", vc3)
 	if !linkable || !linked {
 		t.Errorf("project ladder, global family linked: linkable=%v linked=%v, want true true", linkable, linked)
 	}
 	if err := os.Remove(filepath.Join(dir, "co5")); err != nil {
 		t.Fatal(err)
 	}
-	linkable, linked = familyStates("o", vc3)
+	linkable, linked = familyStates("claude", "o", vc3)
 	if !linkable || linked {
 		t.Errorf("project ladder, co5 missing: linkable=%v linked=%v, want true false", linkable, linked)
 	}
@@ -438,12 +507,12 @@ func TestFamilyStatesSkipsProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	linkable, linked := familyStates("o", vc)
+	linkable, linked := familyStates("claude", "o", vc)
 	if !linkable || !linked {
 		t.Errorf("o family with co5/co7 owned by profiles: linkable=%v linked=%v, want true true", linkable, linked)
 	}
 	lines := listView(vc)
-	if l := lineWith(t, lines, "  o  opus"); strings.Contains(l, "not linked") {
+	if l := lineWith(t, lines, "  o    opus"); strings.Contains(l, "not linked") {
 		t.Errorf("model row warns about a profile's command: %q", l)
 	}
 	for _, name := range []string{"o5", "o7"} {
@@ -457,9 +526,10 @@ func TestFamilyStatesSkipsProfiles(t *testing.T) {
 func plainListVC(t *testing.T, cfg Config) viewContext {
 	t.Helper()
 	vc := viewContext{cfg: cfg, dir: t.TempDir(), clauPath: "/nonexistent/clau",
-		goos: "linux", globalTokens: map[string]bool{}, globalPath: "/g/config.toml"}
+		goos: "linux", globalCmds: map[string]bool{}, globalPath: "/g/config.toml",
+		toolInstalled: map[string]bool{"claude": true}}
 	for _, tok := range tokensOf(cfg, "claude") {
-		vc.globalTokens[tok] = true
+		vc.globalCmds["c"+tok] = true
 	}
 	return vc
 }
@@ -542,9 +612,9 @@ func TestListViewProjectHeaderAndBadges(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Tools["claude"].Profiles["gma"] = Profile{Model: "gemma4:12b"}
 	vc := plainListVC(t, cfg)
-	delete(vc.globalTokens, "gma") // project-only profile
+	delete(vc.globalCmds, "cgma") // project-only profile
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
-	vc.projProfiles = map[string]bool{"gma": true}
+	vc.proj = projectDecl{Tools: map[string]toolDecl{"claude": {Profiles: map[string]bool{"gma": true}}}}
 	lines := listView(vc)
 
 	if lines[0] != "project: /repo/.clau.toml (trusted)" {
@@ -572,15 +642,15 @@ func TestFooterLine(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Tools["claude"].Profiles["gma"] = Profile{Model: "g"}
 	vc := plainListVC(t, cfg)
-	delete(vc.globalTokens, "gma")
+	delete(vc.globalCmds, "cgma")
 
 	// 29 global grammar tokens, none linked.
 	if got := footerLine(vc); got != "0 of 29 commands linked in "+contractHome(vc.dir)+" — run clau link · 1 project-only · details: clau show <token>" {
 		t.Errorf("unlinked footer = %q", got)
 	}
 
-	for tok := range vc.globalTokens {
-		if err := os.Symlink(vc.clauPath, filepath.Join(vc.dir, "c"+tok)); err != nil {
+	for cmd := range vc.globalCmds {
+		if err := os.Symlink(vc.clauPath, filepath.Join(vc.dir, cmd)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -613,6 +683,161 @@ func TestListViewColorSmoke(t *testing.T) {
 	plain := strings.Join(listView(plainListVC(t, defaultConfig())), "\n")
 	if strings.Contains(plain, "\033[") {
 		t.Errorf("plain palette must emit no escapes:\n%q", plain)
+	}
+}
+
+// toolsListVC is plainListVC over a config with Codex's letter s and
+// default_model, and a disabled user tool pi. Claude, Codex and pi are
+// installed, agy isn't; the global set holds Claude's and Codex's commands.
+func toolsListVC(t *testing.T) viewContext {
+	t.Helper()
+	cfg := defaultConfig()
+	codex := cfg.Tools["codex"]
+	codex.DefaultModel = "gpt-6.2-sol"
+	codex.Models["s"] = ModelSpec{Model: "gpt-6.2-sol", Efforts: true}
+	cfg.Tools["codex"] = codex
+	cfg.Tools["pi"] = Tool{
+		Name: "pi", Kind: kindFlag, Prefix: "p", Command: "pi", Enabled: false,
+		Models:    map[string]ModelSpec{"o": {Model: "anthropic/claude-opus-5-5", Efforts: true}},
+		Profiles:  map[string]Profile{},
+		ModelFlag: []string{"--model"},
+	}
+	vc := plainListVC(t, cfg)
+	vc.toolInstalled = map[string]bool{"claude": true, "codex": true, "pi": true}
+	for _, tok := range tokensOf(cfg, "codex") {
+		vc.globalCmds["x"+tok] = true
+	}
+	return vc
+}
+
+func TestListViewGroupsByTool(t *testing.T) {
+	lines := listView(toolsListVC(t))
+	if lines[0] != "claude · prefix c" || !strings.HasPrefix(lines[1], "MODELS") {
+		t.Fatalf("claude must lead with its heading and MODELS:\n%s", strings.Join(lines, "\n"))
+	}
+	headings := []string{
+		"claude · prefix c",
+		"agy · prefix a · not installed (agy not on PATH)",
+		"codex · prefix x",
+		"pi · prefix p · disabled",
+	}
+	at := make([]int, len(headings))
+	for i, h := range headings {
+		at[i] = -1
+		for j, l := range lines {
+			if l == h {
+				at[i] = j
+				break
+			}
+		}
+		if at[i] == -1 {
+			t.Fatalf("no line is exactly %q in:\n%s", h, strings.Join(lines, "\n"))
+		}
+		if i > 0 && (at[i] < at[i-1] || lines[at[i]-1] != "") {
+			t.Errorf("%q must follow %q after a blank line:\n%s", h, headings[i-1], strings.Join(lines, "\n"))
+		}
+	}
+	if at[2] != at[1]+2 {
+		t.Errorf("agy must be one line:\n%s", strings.Join(lines, "\n"))
+	}
+	codex := lines[at[2]:at[3]]
+	if lineIndex(codex, "MODELS    letter alone = model, +digit 1-5 = effort low..max") == -1 {
+		t.Errorf("codex group missing its MODELS legend:\n%s", strings.Join(codex, "\n"))
+	}
+	if lineIndex(codex, "  1-5  gpt-6.2-sol (default_model)") == -1 {
+		t.Errorf("codex group missing the digit row:\n%s", strings.Join(codex, "\n"))
+	}
+	if l := lineWith(t, codex, "  s    gpt-6.2-sol"); !strings.Contains(l, "not linked — run clau link") {
+		t.Errorf("codex s row = %q, want the link warning", l)
+	}
+	if rest := lines[at[3]+1:]; len(rest) != 2 || rest[0] != "" || !strings.Contains(rest[1], "details: clau show <token>") {
+		t.Errorf("pi must be one line, then the footer:\n%s", strings.Join(rest, "\n"))
+	}
+	if l := lines[len(lines)-1]; !strings.HasPrefix(l, "0 of 40 commands linked in ") {
+		t.Errorf("footer = %q, want 29 claude + 11 codex commands", l)
+	}
+}
+
+// The digit-only row is where an unlinked c4 shows up.
+func TestListViewDigitRow(t *testing.T) {
+	vc := plainListVC(t, defaultConfig())
+	for cmd := range vc.globalCmds {
+		if cmd == "c4" {
+			continue
+		}
+		if err := os.Symlink(vc.clauPath, filepath.Join(vc.dir, cmd)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := listView(vc)
+	if l := lineWith(t, lines, "  1-5  (claude's default)"); !strings.Contains(l, "not linked — run clau link") {
+		t.Errorf("digit row with c4 missing = %q, want the link warning", l)
+	}
+	if l := lineWith(t, lines, "  o    opus"); strings.Contains(l, "not linked") {
+		t.Errorf("o row warns about c4: %q", l)
+	}
+	if err := os.Symlink(vc.clauPath, filepath.Join(vc.dir, "c4")); err != nil {
+		t.Fatal(err)
+	}
+	if l := lineWith(t, listView(vc), "  1-5  (claude's default)"); l != "  1-5  (claude's default)" {
+		t.Errorf("linked digit row = %q, want no badge", l)
+	}
+
+	// A tool without effort has no digit row and a model-only legend.
+	cfg := defaultConfig()
+	cfg.Tools["agy"] = Tool{Name: "agy", Kind: kindFlag, Prefix: "a", Command: "agy", Enabled: true,
+		Models:    map[string]ModelSpec{"n": {Model: "gemini-4-neon", Efforts: true}},
+		Profiles:  map[string]Profile{},
+		ModelFlag: []string{"--model"}}
+	vc = plainListVC(t, cfg)
+	vc.toolInstalled["agy"] = true
+	lines = listView(vc)
+	agy := lines[lineIndex(lines, "agy · prefix a"):]
+	if agy[1] != "MODELS    letter alone = model" || !strings.HasPrefix(agy[2], "  n  gemini-4-neon") {
+		t.Errorf("no-effort tool group:\n%s", strings.Join(agy, "\n"))
+	}
+}
+
+func TestListViewUninstalledTool(t *testing.T) {
+	vc := plainListVC(t, defaultConfig())
+	vc.toolInstalled = map[string]bool{}
+	lines := listView(vc)
+	if lines[0] != "claude · prefix c · not installed (claude not on PATH)" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	if i := lineIndex(lines, "opus"); i != -1 {
+		t.Errorf("uninstalled claude must have no rows, got %q", lines[i])
+	}
+}
+
+func TestListViewProjectOnlyTool(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["kiro"] = Tool{Name: "kiro", Kind: kindFlag, Prefix: "k", Command: "kiro", Enabled: true,
+		Models:    map[string]ModelSpec{"o": {Model: "kiro-opus", Efforts: true}},
+		Profiles:  map[string]Profile{},
+		ModelFlag: []string{"--model"}}
+	vc := plainListVC(t, cfg)
+	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
+	vc.projTools = map[string]bool{"kiro": true}
+	vc.toolInstalled["kiro"] = true
+	lines := listView(vc)
+	if l := lineWith(t, lines, "kiro · prefix k"); l != "kiro · prefix k · project" {
+		t.Errorf("heading = %q", l)
+	}
+	if l := lineWith(t, lines, "kiro-opus"); !strings.Contains(l, "project · clau ko") {
+		t.Errorf("o row = %q, want project · clau ko", l)
+	}
+	if l := lines[len(lines)-1]; !strings.Contains(l, " · 1 project-only · ") {
+		t.Errorf("footer = %q, want ko counted as project-only", l)
+	}
+
+	// A project-only token of a linked tool keeps the prefix hint.
+	vc = toolsListVC(t)
+	vc.cfg.Tools["codex"].Profiles["gma"] = Profile{Model: "gpt-6.2-sol"}
+	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
+	vc.proj = projectDecl{Tools: map[string]toolDecl{"codex": {Profiles: map[string]bool{"gma": true}}}}
+	if l := lineWith(t, listView(vc), "gma"); !strings.Contains(l, "project · x gma") {
+		t.Errorf("codex gma row = %q, want project · x gma", l)
 	}
 }
 
@@ -754,8 +979,8 @@ func TestShowViewFallbacksAndErrors(t *testing.T) {
 func TestShowViewProjectSourceAndLinked(t *testing.T) {
 	vc := showVC(t)
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
-	vc.projProfiles = map[string]bool{"gem": true}
-	delete(vc.globalTokens, "gem")
+	vc.proj = projectDecl{Tools: map[string]toolDecl{"claude": {Profiles: map[string]bool{"gem": true}}}}
+	delete(vc.globalCmds, "cgem")
 	lines, err := showView(vc, "gem")
 	if err != nil {
 		t.Fatal(err)
@@ -784,7 +1009,7 @@ func TestShowViewProjectLadderSource(t *testing.T) {
 	vc := showVC(t)
 	vc.cfg.Efforts = map[string]string{"6": "max"}
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
-	vc.projEfforts = true
+	vc.proj.Efforts = true
 	lines, err := showView(vc, "o6")
 	if err != nil {
 		t.Fatal(err)
@@ -806,5 +1031,117 @@ func TestShowViewProjectLadderSource(t *testing.T) {
 	}
 	if out := strings.Join(lines, "\n"); !strings.Contains(out, "source    global (") {
 		t.Errorf("global profile ending in a digit must stay global-sourced:\n%s", out)
+	}
+}
+
+// showOut runs showView and joins its lines, failing the test on error.
+func showOut(t *testing.T, vc viewContext, arg string) string {
+	t.Helper()
+	lines, err := showView(vc, arg)
+	if err != nil {
+		t.Fatalf("show %s: %v", arg, err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// noteRows returns show's note rows: the first labelled, the rest not.
+func noteRows(out string) []string {
+	var notes []string
+	inNotes := false
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(l, "  note      "):
+			inNotes = true
+		case !strings.HasPrefix(l, "            "): // another row's label
+			inNotes = false
+		}
+		if inNotes {
+			notes = append(notes, strings.TrimSpace(strings.TrimPrefix(l, "  note")))
+		}
+	}
+	return notes
+}
+
+func TestShowViewOtherTools(t *testing.T) {
+	vc := toolsListVC(t)
+	out := showOut(t, vc, "xs4")
+	for _, want := range []string{
+		"s4 → xs4",
+		"  kind      grammar: s (gpt-6.2-sol) + 4 (effort xhigh)\n  tool      codex (prefix x)\n",
+		"source    global (",
+		"linked    no — run clau link",
+		"launches  codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("xs4: missing %q in:\n%s", want, out)
+		}
+	}
+	if notes := noteRows(out); len(notes) != 1 || !strings.Contains(notes[0], "-c model_reasoning_effort") {
+		t.Errorf("xs4 notes = %q, want the -c model_reasoning_effort note", notes)
+	}
+	if notes := noteRows(showOut(t, vc, "xs")); len(notes) != 0 {
+		t.Errorf("xs carries no effort, so no notes; got %q", notes)
+	}
+	if out := showOut(t, vc, "x4"); !strings.Contains(out, "kind      digit alone: gpt-6.2-sol (default_model) + 4 (effort xhigh)") {
+		t.Errorf("x4 kind missing:\n%s", out)
+	}
+
+	// The Claude reading wins, and says what else the word names.
+	vc.cfg.Tools["claude"].Models["x"] = ModelSpec{Model: "xenon", Efforts: true}
+	out = showOut(t, vc, "x4")
+	for _, want := range []string{"x4 → cx4", "tool      claude (prefix c)", "launches  claude --model xenon --effort xhigh"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("x4 with claude letter x: missing %q in:\n%s", want, out)
+		}
+	}
+	if notes := noteRows(out); len(notes) != 1 || !strings.Contains(notes[0], "also names a codex command") {
+		t.Errorf("x4 notes = %q, want the also-names note", notes)
+	}
+	if notes := noteRows(showOut(t, vc, "o5")); len(notes) != 0 {
+		t.Errorf("o5 names nothing else, got notes %q", notes)
+	}
+
+	vc.toolInstalled["codex"] = false
+	if out := showOut(t, vc, "xs4"); !strings.Contains(out, "linked    no — codex not on PATH") {
+		t.Errorf("uninstalled codex linked row missing:\n%s", out)
+	}
+
+	out = showOut(t, vc, "po")
+	if !strings.Contains(out, "launches  pi --model anthropic/claude-opus-5-5") {
+		t.Errorf("po launches missing:\n%s", out)
+	}
+	if notes := noteRows(out); len(notes) != 1 || !strings.Contains(notes[0], "pi is disabled") {
+		t.Errorf("po notes = %q, want pi is disabled", notes)
+	}
+
+	if _, err := showView(vc, "xs9"); err == nil || !strings.Contains(err.Error(), `unknown token "xs9"`) {
+		t.Errorf("xs9: err = %v", err)
+	}
+	if _, err := showView(showVC(t), "cge"); err == nil || !strings.Contains(err.Error(), `did you mean "cgem"?`) {
+		t.Errorf("command-name did-you-mean missing: %v", err)
+	}
+}
+
+func TestShowViewProjectOnlyToolHint(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["kiro"] = Tool{Name: "kiro", Kind: kindFlag, Prefix: "k", Command: "kiro", Enabled: true,
+		Models:    map[string]ModelSpec{"o": {Model: "kiro-opus", Efforts: true}},
+		Profiles:  map[string]Profile{},
+		ModelFlag: []string{"--model"}}
+	vc := plainListVC(t, cfg)
+	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
+	vc.projTools = map[string]bool{"kiro": true}
+	vc.toolInstalled["kiro"] = true
+	out := showOut(t, vc, "ko")
+	for _, want := range []string{
+		"o → ko",
+		"tool      kiro (prefix k)",
+		"source    project (/repo/.clau.toml)",
+		"linked    no — project shortcuts launch as clau ko",
+		"launches  kiro --model kiro-opus",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("ko: missing %q in:\n%s", want, out)
+		}
 	}
 }

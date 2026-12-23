@@ -32,3 +32,10 @@ func (codexAdapter) setsEffort(userArgs []string) bool {
 		return strings.TrimSpace(key) == codexEffortKey
 	})
 }
+
+func (codexAdapter) note(res TokenResolution) string {
+	if res.Effort == "" {
+		return ""
+	}
+	return "effort goes through -c " + codexEffortKey + ", which Codex marks deprecated"
+}

@@ -10,6 +10,8 @@ type adapter interface {
 	// already pick the value, in which case theirs replaces clau's.
 	setsModel(userArgs []string) bool
 	setsEffort(userArgs []string) bool
+	// note is what `clau show` says about how res reaches the tool, or "".
+	note(res TokenResolution) string
 }
 
 // flagAdapter passes each value after a flag.
@@ -36,6 +38,8 @@ func (a flagAdapter) setsModel(userArgs []string) bool {
 func (a flagAdapter) setsEffort(userArgs []string) bool {
 	return len(flagValues(userArgs, a.effort)) > 0
 }
+
+func (flagAdapter) note(TokenResolution) string { return "" }
 
 // flagValues returns the value of every occurrence of a flag in args, in
 // order. spellings are the flag's names, such as "--model" and "-m".
