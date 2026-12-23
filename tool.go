@@ -11,6 +11,7 @@ type toolKind int
 const (
 	kindClaude toolKind = iota
 	kindCodex
+	kindFlag // flag-style: the agy preset and user tools
 )
 
 // Tool is one coding agent clau can launch, with its own shortcuts.
@@ -63,4 +64,9 @@ func (c Config) ladder(tool string) map[string]string {
 		return own
 	}
 	return c.Efforts
+}
+
+// takesEffort is false only for a flag-style tool with no effort flag.
+func (t Tool) takesEffort() bool {
+	return t.Kind != kindFlag || len(t.EffortFlag) > 0
 }

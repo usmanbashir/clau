@@ -99,7 +99,7 @@ func TestLadderFallsBackToShared(t *testing.T) {
 
 func TestApplyConfigDataDoesNotMutateTools(t *testing.T) {
 	base := defaultConfig()
-	if _, err := applyConfigData(base, "proj", []byte("[models]\nz = \"zed\"\n[profiles.p]\nmodel = \"x\"\n")); err != nil {
+	if _, err := applyConfigData(base, "proj", []byte("[models]\nz = \"zed\"\n[profiles.p]\nmodel = \"x\"\n"), true); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := base.Tools["claude"].Models["z"]; ok {

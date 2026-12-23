@@ -149,7 +149,7 @@ func loadEffectiveConfig(cwd string, enforce bool) (Config, ProjectStatus, error
 		}
 		return global, st, nil
 	}
-	layered, err := applyConfigData(global, proj, data)
+	layered, err := applyConfigData(global, proj, data, true)
 	if err != nil {
 		return Config{}, st, err
 	}

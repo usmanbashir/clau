@@ -790,7 +790,7 @@ func cmdTrust(args []string) {
 	if err != nil {
 		fatal("%v", err)
 	}
-	if _, err := applyConfigData(global, proj, data); err != nil {
+	if _, err := applyConfigData(global, proj, data, true); err != nil {
 		fatal("refusing to trust: %v", err)
 	}
 	hash := hashBytes(data)

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -272,5 +273,92 @@ func TestProjectDeclarationsEfforts(t *testing.T) {
 	}
 	if _, _, efforts, err = projectDeclarations(p); err != nil || efforts {
 		t.Errorf("empty [efforts]: efforts=%v err=%v, want false nil", efforts, err)
+	}
+}
+
+func TestApplyProjectLayerTools(t *testing.T) {
+	base, err := loadConfig(writeConfig(t, `
+[tools.codex.models]
+s = "gpt-6.2-sol"
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+flags = ["-s", "read-only"]
+
+[tools.pi]
+prefix = "p"
+model_flag = "--model"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layered, err := applyConfigData(base, "proj", []byte(`
+[tools.codex]
+enabled = false
+[tools.codex.models]
+t = "gpt-6.1-terra"
+[tools.codex.profiles.rev]
+model = "other"
+[tools.codex.efforts]
+6 = "ultra"
+
+[tools.agy]
+model_flag = "--model-id"
+
+[tools.kiro]
+prefix = "k"
+model_flag = "--model"
+args = ["chat"]
+`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex := layered.Tools["codex"]
+	if codex.Models["s"].Model != "gpt-6.2-sol" || codex.Models["t"].Model != "gpt-6.1-terra" {
+		t.Errorf("codex models must merge per key, got %v", codex.Models)
+	}
+	if rev := codex.Profiles["rev"]; rev.Model != "other" || len(rev.Flags) != 0 {
+		t.Errorf("project rev must replace global rev wholesale, got %+v", rev)
+	}
+	if got := layered.ladder("codex"); !reflect.DeepEqual(got, map[string]string{"6": "ultra"}) {
+		t.Errorf("codex ladder = %v", got)
+	}
+	if got := layered.ladder("claude"); !reflect.DeepEqual(got, defaultConfig().Efforts) {
+		t.Errorf("claude ladder = %v, want the shared five", got)
+	}
+	if codex.Enabled {
+		t.Error("codex still enabled")
+	}
+	if got := layered.Tools["agy"].ModelFlag; !reflect.DeepEqual(got, []string{"--model-id"}) {
+		t.Errorf("agy model_flag = %v", got)
+	}
+	kiro := layered.Tools["kiro"]
+	if kiro.Prefix != "k" || kiro.Command != "kiro" || !kiro.Enabled ||
+		!reflect.DeepEqual(kiro.ModelFlag, []string{"--model"}) || !reflect.DeepEqual(kiro.Args, []string{"chat"}) {
+		t.Errorf("kiro = %+v", kiro)
+	}
+	if bc := base.Tools["codex"]; !bc.Enabled || len(bc.Models) != 1 || len(bc.Profiles["rev"].Flags) != 2 {
+		t.Errorf("layering mutated the global codex tool: %+v", bc)
+	}
+	if _, ok := base.Tools["kiro"]; ok {
+		t.Error("layering leaked a project tool into the global config")
+	}
+
+	for _, body := range []string{"[tools.codex]\nprefix = \"q\"\n", "[tools.pi]\nprefix = \"q\"\n"} {
+		_, err := applyConfigData(base, "proj", []byte(body), true)
+		if err == nil || !strings.Contains(err.Error(), "can't be set in a project file") {
+			t.Errorf("%q: err = %v", body, err)
+		}
+	}
+	if _, err := applyConfigData(base, "global", []byte("[tools.codex]\nprefix = \"q\"\n"), false); err != nil {
+		t.Errorf("a global layer may set a prefix: %v", err)
+	}
+
+	off, err := applyConfigData(base, "global", []byte("[tools.codex]\nenabled = false\n"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = applyConfigData(off, "proj", []byte("[tools.grok]\nprefix = \"x\"\nmodel_flag = \"-m\"\n"), true)
+	if err == nil || !strings.Contains(err.Error(), "global config gives it to codex") {
+		t.Errorf("project tool on a disabled tool's prefix: err = %v", err)
 	}
 }

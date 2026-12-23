@@ -16,6 +16,7 @@ func TestLinkNames(t *testing.T) {
 	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 	got := linkNames(cfg)
 	want := []string{
+		"a", "a1", "a2", "a3", "a4", "a5",
 		"c",
 		"c1", "c2", "c3", "c4", "c5",
 		"cf", "cf1", "cf2", "cf3", "cf4", "cf5",
@@ -24,10 +25,23 @@ func TestLinkNames(t *testing.T) {
 		"co", "co1", "co2", "co3", "co4", "co5",
 		"crev",
 		"cs", "cs1", "cs2", "cs3", "cs4", "cs5",
+		"x", "x1", "x2", "x3", "x4", "x5",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("linkNames =\n%v\nwant\n%v", got, want)
 	}
+}
+
+// onlyClaude turns off every tool but claude, for tests of Claude-only
+// behaviour written before other tools existed.
+func onlyClaude(cfg Config) Config {
+	for name, t := range cfg.Tools {
+		if name != "claude" {
+			t.Enabled = false
+			cfg.Tools[name] = t
+		}
+	}
+	return cfg
 }
 
 // onPathOnly reports the named commands as installed and nothing else.
@@ -36,7 +50,7 @@ func onPathOnly(cmds ...string) func(string) bool {
 }
 
 func TestLinkEntries(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := onlyClaude(defaultConfig())
 	cfg.Tools["claude"].Profiles["lau"] = Profile{Model: "opus"} // would be the command "clau"
 	cfg.Tools["claude"].Profiles["work"] = Profile{Command: "claude-alt"}
 	// Profiles shadowing grammar tokens: one entry each, the profile's.
@@ -88,7 +102,7 @@ func TestSyncLinksNeedsTheToolInstalled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rep, err := syncLinks(defaultConfig(), dir, clauPath, runtime.GOOS, false, onPathOnly())
+	rep, err := syncLinks(onlyClaude(defaultConfig()), dir, clauPath, runtime.GOOS, false, onPathOnly())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +127,7 @@ func TestSyncLinksChecksProfileCommand(t *testing.T) {
 	clauPath := fakeClauBinary(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	cfg := defaultConfig()
+	cfg := onlyClaude(defaultConfig())
 	cfg.Tools["claude"].Profiles["work"] = Profile{Command: "claude-alt"}
 
 	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false, onPathOnly("claude"))

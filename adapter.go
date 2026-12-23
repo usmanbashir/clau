@@ -77,14 +77,11 @@ var claudeFlags = flagAdapter{model: []string{"--model"}, effort: []string{"--ef
 
 // adapterFor picks the adapter for t's kind.
 func adapterFor(t Tool) adapter {
-	if t.Kind == kindCodex {
+	switch t.Kind {
+	case kindCodex:
 		return codexAdapter{}
+	case kindFlag:
+		return flagAdapter{model: t.ModelFlag, effort: t.EffortFlag}
 	}
 	return claudeFlags
-}
-
-// takesEffort is false only for a flag-style tool with no effort flag.
-func (t Tool) takesEffort() bool {
-	a, isFlag := adapterFor(t).(flagAdapter)
-	return !isFlag || len(a.effort) > 0
 }

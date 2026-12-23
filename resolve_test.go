@@ -215,3 +215,68 @@ func TestResolveDigitOnly(t *testing.T) {
 		t.Errorf("with default_model: argv = %q", got)
 	}
 }
+
+func TestResolveOtherTools(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `
+[tools.codex]
+default_model = "gpt-6.2-sol"
+[tools.codex.models]
+s = "gpt-6.2-sol"
+o = { model = "gpt-5.5", efforts = false }
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+effort = "high"
+flags = ["-s", "read-only"]
+command = "codex-nightly"
+
+[tools.agy.models]
+n = "gemini-4-neon"
+
+[tools.pi]
+prefix = "p"
+model_flag = "--model"
+args = ["chat"]
+[tools.pi.models]
+o = "anthropic/claude-opus-5-5"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		tool, token string
+		extra       []string
+		target      string // "" with no wantErr: not found
+		args        []string
+		wantErr     string
+	}{
+		{"codex", "s4", nil, "codex", []string{"-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=xhigh"}, ""},
+		{"codex", "4", nil, "codex", []string{"-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=xhigh"}, ""},
+		{"codex", "s4", []string{"-m", "other"}, "codex", []string{"-c", "model_reasoning_effort=xhigh", "-m", "other"}, ""},
+		{"codex", "o3", nil, "", nil, `efforts = false is set for "o" in [tools.codex.models]`},
+		{"codex", "rev", nil, "codex-nightly", []string{"-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-s", "read-only"}, ""},
+		{"agy", "n2", nil, "agy", []string{"--model", "gemini-4-neon", "--effort", "medium"}, ""},
+		{"agy", "2", nil, "agy", []string{"--effort", "medium"}, ""},
+		{"pi", "o", []string{"hi"}, "pi", []string{"chat", "--model", "anthropic/claude-opus-5-5", "hi"}, ""},
+		{"pi", "o3", nil, "", nil, `tool "pi" takes no effort digits: it has no effort_flag`},
+		{"pi", "3", nil, "", nil, ""},
+	}
+	for _, c := range cases {
+		res, found, err := resolveToken(cfg, c.tool, c.token)
+		switch {
+		case c.wantErr != "":
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("%s %s: err = %v, want %q", c.tool, c.token, err, c.wantErr)
+			}
+		case c.target == "":
+			if found || err != nil {
+				t.Errorf("%s %s: found=%v err=%v, want not found", c.tool, c.token, found, err)
+			}
+		case err != nil || !found:
+			t.Errorf("%s %s: found=%v err=%v", c.tool, c.token, found, err)
+		default:
+			if target, args := launchArgv(cfg, res, c.extra); target != c.target || !reflect.DeepEqual(args, c.args) {
+				t.Errorf("%s %s %q = %s %q, want %s %q", c.tool, c.token, c.extra, target, args, c.target, c.args)
+			}
+		}
+	}
+}

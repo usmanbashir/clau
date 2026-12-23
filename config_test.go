@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -269,7 +270,7 @@ model = "haiku"
 [profiles.deploy]
 flags = ["-p"]
 `)
-	layered, err := applyConfigFile(base, project)
+	layered, err := applyConfigFile(base, project, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +304,7 @@ func TestApplyConfigFileDoesNotMutateBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := writeConfig(t, "[models]\nz = \"zeta\"\n\n[profiles.rev]\nmodel = \"haiku\"\n")
-	if _, err := applyConfigFile(base, project); err != nil {
+	if _, err := applyConfigFile(base, project, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := base.Tools["claude"].Models["z"]; ok {
@@ -316,7 +317,7 @@ func TestApplyConfigFileDoesNotMutateBase(t *testing.T) {
 
 func TestApplyConfigFileMissingFileIsNoop(t *testing.T) {
 	base := defaultConfig()
-	got, err := applyConfigFile(base, filepath.Join(t.TempDir(), "absent.toml"))
+	got, err := applyConfigFile(base, filepath.Join(t.TempDir(), "absent.toml"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ env = { ANTHROPIC_BASE_URL = "http://ollama.lan:11434" }
 [bases.ollama]
 env = { ANTHROPIC_BASE_URL = "http://team-gpu-box:11434" }
 `)
-	layered, err := applyConfigFile(base, project)
+	layered, err := applyConfigFile(base, project, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +390,7 @@ env = { ANTHROPIC_BASE_URL = "http://ollama.lan:11434" }
 extends = "ollama"
 model = "qwen3.6:27b"
 `)
-	layered, err := applyConfigFile(base, project)
+	layered, err := applyConfigFile(base, project, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +420,7 @@ env = { ANTHROPIC_BASE_URL = "http://team-gpu-box:11434" }
 extends = "ollama"
 model = "qwen3.6:27b"
 `)
-	layered, err := applyConfigFile(base, project)
+	layered, err := applyConfigFile(base, project, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +473,7 @@ model = "gemma4:12b"
 		t.Fatal(err)
 	}
 	// Project file replaces gem wholesale without extends: provenance clears.
-	cfg, err = applyConfigData(cfg, "proj", []byte("[profiles.gem]\nmodel = \"other\"\n"))
+	cfg, err = applyConfigData(cfg, "proj", []byte("[profiles.gem]\nmodel = \"other\"\n"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,11 +481,199 @@ model = "gemma4:12b"
 		t.Errorf("wholesale replace must reset Extends, got %q", got)
 	}
 	// A project profile extending a global base records it.
-	cfg, err = applyConfigData(cfg, "proj2", []byte("[profiles.p2]\nextends = \"ollama\"\n"))
+	cfg, err = applyConfigData(cfg, "proj2", []byte("[profiles.p2]\nextends = \"ollama\"\n"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := cfg.Tools["claude"].Profiles["p2"].Extends; got != "ollama" {
 		t.Errorf("project profile extending global base: Extends = %q", got)
+	}
+}
+
+func TestDefaultConfigBuiltinTools(t *testing.T) {
+	cfg := defaultConfig()
+	codex := cfg.Tools["codex"]
+	if codex.Name != "codex" || codex.Kind != kindCodex || !codex.Builtin ||
+		codex.Prefix != "x" || codex.Command != "codex" || !codex.Enabled ||
+		codex.ModelFlag != nil || codex.EffortFlag != nil || codex.Args != nil {
+		t.Errorf("codex tool = %+v", codex)
+	}
+	agy := cfg.Tools["agy"]
+	if agy.Name != "agy" || agy.Kind != kindFlag || !agy.Builtin ||
+		agy.Prefix != "a" || agy.Command != "agy" || !agy.Enabled ||
+		!reflect.DeepEqual(agy.ModelFlag, []string{"--model"}) ||
+		!reflect.DeepEqual(agy.EffortFlag, []string{"--effort"}) || agy.Args != nil {
+		t.Errorf("agy tool = %+v", agy)
+	}
+	for _, tool := range []Tool{codex, agy} {
+		if tool.Models == nil || len(tool.Models) != 0 || tool.Profiles == nil || len(tool.Profiles) != 0 {
+			t.Errorf("%s: want empty letters and profiles, got %v %v", tool.Name, tool.Models, tool.Profiles)
+		}
+	}
+}
+
+func TestLoadConfigTools(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `
+[tools.codex]
+default_model = "gpt-6.2-sol"
+[tools.codex.models]
+s = "gpt-6.2-sol"
+o = { model = "gpt-5.5", efforts = false }
+[tools.codex.efforts]
+6 = "ultra"
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+effort = "high"
+flags = ["-s", "read-only"]
+command = "codex-nightly"
+
+[tools.pi]
+prefix = "p"
+model_flag = ["--model", "-m"]
+effort_flag = "--thinking"
+args = ["chat"]
+[tools.pi.models]
+o = "anthropic/claude-opus-5-5"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex := cfg.Tools["codex"]
+	if codex.DefaultModel != "gpt-6.2-sol" {
+		t.Errorf("codex default_model = %q", codex.DefaultModel)
+	}
+	wantModels := map[string]ModelSpec{
+		"s": {Model: "gpt-6.2-sol", Efforts: true},
+		"o": {Model: "gpt-5.5", Efforts: false},
+	}
+	if !reflect.DeepEqual(codex.Models, wantModels) {
+		t.Errorf("codex models = %v, want %v", codex.Models, wantModels)
+	}
+	if !reflect.DeepEqual(codex.Efforts, map[string]string{"6": "ultra"}) {
+		t.Errorf("codex efforts = %v", codex.Efforts)
+	}
+	wantRev := Profile{
+		Model: "gpt-6.2-sol", Effort: "high",
+		Flags: []string{"-s", "read-only"}, Command: "codex-nightly",
+	}
+	if got := codex.Profiles["rev"]; !reflect.DeepEqual(got, wantRev) {
+		t.Errorf("codex rev = %+v, want %+v", got, wantRev)
+	}
+
+	pi, ok := cfg.Tools["pi"]
+	if !ok || pi.Name != "pi" || pi.Kind != kindFlag || pi.Builtin ||
+		pi.Prefix != "p" || pi.Command != "pi" || !pi.Enabled {
+		t.Errorf("pi tool = %+v", pi)
+	}
+	if !reflect.DeepEqual(pi.ModelFlag, []string{"--model", "-m"}) ||
+		!reflect.DeepEqual(pi.EffortFlag, []string{"--thinking"}) ||
+		!reflect.DeepEqual(pi.Args, []string{"chat"}) {
+		t.Errorf("pi flags = %v %v, args = %v", pi.ModelFlag, pi.EffortFlag, pi.Args)
+	}
+	if got := pi.Models["o"]; got != (ModelSpec{Model: "anthropic/claude-opus-5-5", Efforts: true}) {
+		t.Errorf("pi o = %+v", got)
+	}
+	if !reflect.DeepEqual(cfg.Efforts, defaultConfig().Efforts) {
+		t.Errorf("shared ladder = %v, want the default five", cfg.Efforts)
+	}
+}
+
+func TestLoadConfigRejectsBadTools(t *testing.T) {
+	cases := []struct{ name, body, wantErr string }{
+		{"claude twice", "claude = \"a\"\n[tools.claude]\ncommand = \"b\"\n", "keep one"},
+		{"empty claude twice", "claude = \"\"\n[tools.claude]\ncommand = \"b\"\n", "keep one"},
+		{"models twice", "[models]\ng = \"x\"\n[tools.claude.models]\nh = \"y\"\n", "keep one"},
+		{"profiles twice", "[profiles.a]\nmodel = \"x\"\n[tools.claude.profiles.b]\nmodel = \"y\"\n", "keep one"},
+		{"claude and command", "[profiles.a]\nclaude = \"x\"\ncommand = \"y\"\n", "keep one"},
+		{"base claude and command", "[bases.b]\nclaude = \"x\"\ncommand = \"y\"\n", "keep one"},
+		{"claude in tool profile", "[tools.codex.profiles.a]\nclaude = \"x\"\n", "claude"},
+		{"codex flags", "[tools.codex]\nmodel_flag = \"-m\"\n", "codex is built in"},
+		{"claude args", "[tools.claude]\nargs = []\n", "claude is built in"},
+		{"no prefix", "[tools.pi]\nmodel_flag = \"--model\"\n", "need a prefix"},
+		{"no model_flag", "[tools.pi]\nprefix = \"p\"\n", "need a model_flag"},
+		{"long prefix", "[tools.codex]\nprefix = \"xx\"\n", "one lowercase letter"},
+		{"upper prefix", "[tools.codex]\nprefix = \"X\"\n", "one lowercase letter"},
+		{"prefix clash", "[tools.pi]\nprefix = \"x\"\nmodel_flag = \"--model\"\n", "used by both"},
+		{"tool name", "[tools.Bad_Name]\nprefix = \"b\"\nmodel_flag = \"--m\"\n", "tool name"},
+		{"flag type", "[tools.pi]\nprefix = \"p\"\nmodel_flag = 5\n", "string or an array"},
+		{"flag entry type", "[tools.pi]\nprefix = \"p\"\nmodel_flag = [\"--model\", 5]\n", "string or an array"},
+		{"flag empty", "[tools.pi]\nprefix = \"p\"\nmodel_flag = []\n", "empty"},
+		{"flag empty string", "[tools.pi]\nprefix = \"p\"\nmodel_flag = \"\"\n", "empty"},
+		{"flag empty entry", "[tools.pi]\nprefix = \"p\"\nmodel_flag = [\"--model\", \"\"]\n", "empty"},
+		{"flag no dash", "[tools.pi]\nprefix = \"p\"\nmodel_flag = \"model\"\n", `start with "-"`},
+		{"effort flag no dash", "[tools.agy]\neffort_flag = [\"--effort\", \"e\"]\n", `start with "-"`},
+		{"empty default_model", "[tools.codex]\ndefault_model = \"\"\n", "empty default_model"},
+		{"empty command", "[tools.codex]\ncommand = \"\"\n", "empty command"},
+		{"unknown key", "[tools.codex]\ncomand = \"x\"\n", "comand"},
+		{"model key", "[tools.codex.models]\nS = \"x\"\n", "model key"},
+		{"effort key", "[tools.codex.efforts]\n10 = \"x\"\n", "effort key"},
+		{"tool profile name", "[tools.codex.profiles.Bad_Name]\nmodel = \"x\"\n", "profile name"},
+		{"tool profile extends a profile", "[tools.codex.profiles.rev]\nmodel = \"x\"\n[tools.codex.profiles.p]\nextends = \"rev\"\n", "references [bases]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := loadConfig(writeConfig(t, c.body))
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("err = %v, want mention of %q", err, c.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadConfigClaudeToolSpelling(t *testing.T) {
+	tools, err := loadConfig(writeConfig(t, `
+[tools.claude]
+command = "ccr"
+[tools.claude.models]
+g = "glm"
+[tools.claude.profiles.q]
+command = "x"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profileKey := range []string{"claude", "command"} {
+		top, err := loadConfig(writeConfig(t, `
+claude = "ccr"
+[models]
+g = "glm"
+[profiles.q]
+`+profileKey+` = "x"
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(tools.Tools["claude"], top.Tools["claude"]) {
+			t.Errorf("profile %s: [tools.claude] gives\n%+v\ntop-level gives\n%+v", profileKey, tools.Tools["claude"], top.Tools["claude"])
+		}
+	}
+	if got := tools.Tools["claude"]; got.Command != "ccr" || got.Models["g"].Model != "glm" || got.Profiles["q"].Command != "x" {
+		t.Errorf("claude tool = %+v", got)
+	}
+}
+
+func TestLoadConfigEmptyClaudeStaysANoop(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, "claude = \"\"\n[profiles.q]\nclaude = \"\"\nmodel = \"opus\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Tools["claude"]; got.Command != "claude" || got.Profiles["q"].Command != "" {
+		t.Errorf("claude tool = %+v", got)
+	}
+}
+
+func TestDisabledToolFreesItsPrefix(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `
+[tools.codex]
+enabled = false
+[tools.grok]
+prefix = "x"
+model_flag = "-m"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools["codex"].Enabled || cfg.Tools["grok"].Prefix != "x" || !cfg.Tools["grok"].Enabled {
+		t.Errorf("codex = %+v, grok = %+v", cfg.Tools["codex"], cfg.Tools["grok"])
 	}
 }

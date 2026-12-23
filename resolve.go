@@ -39,10 +39,14 @@ func resolveToken(cfg Config, tool, token string) (TokenResolution, bool, error)
 		}
 		spec, isModel := t.Models[rest]
 		if inLadder && isModel {
+			if !t.takesEffort() {
+				return TokenResolution{}, true,
+					fmt.Errorf("tool %q takes no effort digits: it has no effort_flag", tool)
+			}
 			if !spec.Efforts {
 				return TokenResolution{}, true,
-					fmt.Errorf("model %q (%s) takes no effort digits: efforts = false is set for %q in [models]",
-						rest, spec.Model, rest)
+					fmt.Errorf("model %q (%s) takes no effort digits: efforts = false is set for %q in %s",
+						rest, spec.Model, rest, modelsTable(tool))
 			}
 			return TokenResolution{Tool: tool, Model: spec.Model, Effort: level}, true, nil
 		}
