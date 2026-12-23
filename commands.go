@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -51,12 +54,16 @@ func effortsLegend(efforts map[string]string) string {
 		digitSpan(digits), efforts[digits[0]], efforts[digits[len(digits)-1]])
 }
 
-func tokensOf(cfg Config) []string {
+func tokensOf(cfg Config, tool string) []string {
 	var tokens []string
-	digits := sortedKeys(cfg.Efforts)
-	for letter, spec := range cfg.Models {
+	t := cfg.Tools[tool]
+	digits := sortedKeys(cfg.ladder(tool))
+	if t.takesEffort() {
+		tokens = append(tokens, digits...)
+	}
+	for letter, spec := range t.Models {
 		tokens = append(tokens, letter)
-		if spec.Efforts {
+		if spec.Efforts && t.takesEffort() {
 			for _, d := range digits {
 				tokens = append(tokens, letter+d)
 			}
@@ -66,7 +73,7 @@ func tokensOf(cfg Config) []string {
 	for _, tok := range tokens {
 		seen[tok] = true
 	}
-	for name := range cfg.Profiles {
+	for name := range t.Profiles {
 		if !seen[name] { // a profile shadowing a grammar token is one shortcut, not two
 			tokens = append(tokens, name)
 		}
@@ -78,36 +85,40 @@ func tokensOf(cfg Config) []string {
 // viewContext carries everything the list and show renderers need,
 // assembled once per command so the renderers stay pure and testable.
 type viewContext struct {
-	cfg          Config
-	st           ProjectStatus
-	globalPath   string // loaded global config path (show's source line)
-	dir          string // link dir being inspected
-	clauPath     string // this binary for isOwned ("" if unknown)
-	goos         string
-	projModels   map[string]bool // model letters the project file declares
-	projProfiles map[string]bool // profile names the project file declares
-	globalTokens map[string]bool // tokens `clau link` would create (global set)
-	projEfforts  bool            // the project file declares a non-empty [efforts]
-	pal          palette
+	cfg           Config
+	st            ProjectStatus
+	globalPath    string // loaded global config path (show's source line)
+	dir, clauPath string // link dir being inspected; this binary for isOwned ("" if unknown)
+	goos          string
+	proj          projectDecl
+	projTools     map[string]bool // tools that only the project file defines
+	globalCmds    map[string]bool // the commands `clau link` makes from the global config (tokenCommands)
+	installed     map[string]bool // command → on PATH, for every tool's and profile's binary
+	pal           palette
 }
 
-func (vc viewContext) linked(token string) bool {
-	return isOwned(filepath.Join(vc.dir, linkFileName("c"+token, vc.goos)), vc.clauPath)
+func (vc viewContext) linked(command string) bool {
+	return isOwned(filepath.Join(vc.dir, linkFileName(command, vc.goos)), vc.clauPath)
 }
 
-// tokenSource reports where a token's effective definition comes from:
-// "project" for profiles the project file declares, for grammar tokens
-// of project-declared model letters, and for every digit token when the
-// project declares [efforts] (it replaces the whole ladder, so even a
-// digit the global ladder also had is the project's), else "global".
-// A profile the project does not declare is global whatever its name
-// looks like: profiles beat the grammar in resolveToken, so the digit
-// rules never apply to one.
-func (vc viewContext) tokenSource(token string) string {
-	if vc.projProfiles[token] {
+// tokenSource reports where a token of tool's effective definition comes
+// from: "project" for every token of a tool only the project defines,
+// for profiles the project file declares, for grammar tokens of
+// project-declared model letters, and for every digit token when the
+// tool's ladder is the project's (a non-empty efforts table replaces the
+// whole ladder, so even a digit the global ladder also had is the
+// project's), else "global". A profile the project does not declare is
+// global whatever its name looks like: profiles beat the grammar in
+// resolveToken, so the digit rules never apply to one.
+func (vc viewContext) tokenSource(tool, token string) string {
+	if vc.projTools[tool] {
 		return "project"
 	}
-	if _, ok := vc.cfg.Profiles[token]; ok {
+	decl := vc.proj.Tools[tool]
+	if decl.Profiles[token] {
+		return "project"
+	}
+	if _, ok := vc.cfg.Tools[tool].Profiles[token]; ok {
 		return "global"
 	}
 	letters := token
@@ -116,10 +127,27 @@ func (vc viewContext) tokenSource(token string) string {
 		letters = token[:len(token)-1]
 		digit = true
 	}
-	if vc.projModels[letters] || (digit && vc.projEfforts) {
+	projectLadder := decl.Efforts || (vc.proj.Efforts && len(vc.cfg.Tools[tool].Efforts) == 0)
+	if decl.Models[letters] || (digit && projectLadder) {
 		return "project"
 	}
 	return "global"
+}
+
+// launchHint is how a token without its own command launches: through
+// the tool's bare prefix, or through clau for a tool only the project
+// defines, which is never linked. clau reads a Claude token first, so
+// the hint says when that takes the word.
+func (vc viewContext) launchHint(tool, token string) string {
+	prefix := vc.cfg.Tools[tool].Prefix
+	if vc.projTools[tool] {
+		hint := "clau " + prefix + token
+		if _, claudeReading, _ := resolveToken(vc.cfg, "claude", prefix+token); claudeReading {
+			hint += " launches claude"
+		}
+		return hint
+	}
+	return prefix + " " + token
 }
 
 // joinBadges dim-joins non-empty annotation parts with " · ".
@@ -135,8 +163,8 @@ func joinBadges(pal palette, parts ...string) string {
 
 // rowBadges renders the annotations after a row's model cell. Missing
 // links are a yellow warning only when `clau link` could fix them;
-// project-only tokens get the argument-style launch hint instead.
-func rowBadges(token string, project, linkable, linked bool, pal palette) string {
+// project-only tokens get hint, how they launch, instead.
+func rowBadges(hint string, project, linkable, linked bool, pal palette) string {
 	var parts []string
 	if project {
 		parts = append(parts, pal.dim+"project"+pal.reset)
@@ -145,7 +173,7 @@ func rowBadges(token string, project, linkable, linked bool, pal palette) string
 		if linkable {
 			parts = append(parts, pal.yellow+"not linked — run clau link"+pal.reset)
 		} else {
-			parts = append(parts, pal.dim+"c "+token+pal.reset)
+			parts = append(parts, pal.dim+hint+pal.reset)
 		}
 	}
 	return joinBadges(pal, parts...)
@@ -162,8 +190,9 @@ func profileCell(p Profile, pal palette) string {
 	return p.Model
 }
 
-// familyStates aggregates link state over a model letter's grammar
-// family as `clau link` manages it: the letter plus the digit tokens in
+// familyStates aggregates link state over one of tool's grammar
+// families as `clau link` manages it: the model letter plus the digit
+// tokens in the global set, or for letter "" the digit-only tokens in
 // the global set. Linkable when any of those is global, linked when
 // every one has its command. The effective ladder is deliberately not
 // consulted: link is global-only, so under a project [efforts]
@@ -172,23 +201,27 @@ func profileCell(p Profile, pal palette) string {
 // shows up in the footer count and in `clau show`, not on the row.
 // A profile named like a digit token (o5, o7) is skipped: it wins
 // resolution, so its command is the profile row's to warn about.
-func familyStates(letter string, vc viewContext) (linkable, linked bool) {
-	toks := []string{letter}
+func familyStates(tool, letter string, vc viewContext) (linkable, linked bool) {
+	t := vc.cfg.Tools[tool]
+	var cmds []string
+	if letter != "" {
+		cmds = append(cmds, t.Prefix+letter)
+	}
 	for d := '1'; d <= '9'; d++ {
-		t := letter + string(d)
-		if _, isProfile := vc.cfg.Profiles[t]; isProfile {
+		tok := letter + string(d)
+		if _, isProfile := t.Profiles[tok]; isProfile {
 			continue
 		}
-		if vc.globalTokens[t] {
-			toks = append(toks, t)
+		if vc.globalCmds[t.Prefix+tok] {
+			cmds = append(cmds, t.Prefix+tok)
 		}
 	}
 	linked = true
-	for _, t := range toks {
-		if vc.globalTokens[t] {
+	for _, c := range cmds {
+		if vc.globalCmds[c] {
 			linkable = true
 		}
-		if !vc.linked(t) {
+		if !vc.linked(c) {
 			linked = false
 		}
 	}
@@ -219,20 +252,33 @@ func renderSection(header string, rows []listRowV, pal palette) []string {
 	return lines
 }
 
+// tokenCommands is the set of commands `clau link` makes for cfg's
+// tokens, bare prefixes aside: those whose own binary (a profile's, else
+// the tool's) installed accepts, as syncLinks checks them.
+func tokenCommands(cfg Config, installed func(command string) bool) map[string]bool {
+	cmds := map[string]bool{}
+	for _, e := range linkEntries(cfg) {
+		if e.Name != cfg.Tools[e.Tool].Prefix && installed(e.Command) {
+			cmds[e.Name] = true
+		}
+	}
+	return cmds
+}
+
 // footerLine summarizes link health: linkable commands are the whole
-// global token set (what `clau link` creates and prunes, whether or not
-// the project layer still exposes them); effective tokens outside that
-// set are project-only.
+// global command set (what `clau link` creates and prunes, whether or not
+// the project layer still exposes them); effective commands with an
+// installed binary outside that set are project-only.
 func footerLine(vc viewContext) string {
 	linkable, linked, projectOnly := 0, 0, 0
-	for t := range vc.globalTokens {
+	for c := range vc.globalCmds {
 		linkable++
-		if vc.linked(t) {
+		if vc.linked(c) {
 			linked++
 		}
 	}
-	for _, t := range tokensOf(vc.cfg) {
-		if !vc.globalTokens[t] {
+	for c := range tokenCommands(vc.cfg, func(command string) bool { return vc.installed[command] }) {
+		if !vc.globalCmds[c] {
 			projectOnly++
 		}
 	}
@@ -246,11 +292,12 @@ func footerLine(vc viewContext) string {
 	if projectOnly > 0 {
 		b.WriteString(vc.pal.dim + fmt.Sprintf(" · %d project-only", projectOnly) + vc.pal.reset)
 	}
-	b.WriteString(vc.pal.dim + " · details: clau show <token>" + vc.pal.reset)
+	b.WriteString(vc.pal.dim + " · details: clau show <prefix><token>" + vc.pal.reset)
 	return b.String()
 }
 
-// listView renders the whole sectioned list as lines.
+// listView renders the whole sectioned list as lines: the project
+// header, one group per tool, and the footer.
 func listView(vc viewContext) []string {
 	pal := vc.pal
 	var out []string
@@ -266,60 +313,135 @@ func listView(vc viewContext) []string {
 		out = append(out, "project: "+vc.st.Path+" "+state, "")
 	}
 
+	for i, name := range vc.cfg.toolNames() {
+		if i > 0 {
+			out = append(out, "")
+		}
+		out = append(out, toolGroup(vc, name)...)
+	}
+
+	out = append(out, "", footerLine(vc))
+	return out
+}
+
+// toolGroup renders one tool's part of the list: a heading and its
+// MODELS, base and PROFILES sections, or a single dim line for a tool
+// that is disabled or not installed. Under an uninstalled tool's line
+// come only the profiles that launch an installed binary of their own.
+func toolGroup(vc viewContext, name string) []string {
+	pal := vc.pal
+	t := vc.cfg.Tools[name]
+	head := name + " · prefix " + t.Prefix
+	if !t.Enabled {
+		return []string{pal.dim + head + " · disabled" + pal.reset}
+	}
+	if !vc.installed[t.Command] {
+		runnable := map[string]Profile{}
+		for pname, p := range t.Profiles {
+			if p.Command != "" && vc.installed[p.Command] {
+				runnable[pname] = p
+			}
+		}
+		line := pal.dim + head + " · not installed (" + t.Command + " not on PATH)" + pal.reset
+		return joinSections(line, profileSections(vc, name, runnable))
+	}
+	heading := pal.bold + name + pal.reset + pal.dim + " · prefix " + t.Prefix
+	if vc.projTools[name] {
+		heading += " · project"
+	}
+	heading += pal.reset
+	return joinSections(heading, append(modelSections(vc, name), profileSections(vc, name, t.Profiles)...))
+}
+
+// joinSections puts sections under heading, a blank line between them.
+func joinSections(heading string, sections [][]string) []string {
+	out := []string{heading}
+	for i, sec := range sections {
+		if i > 0 {
+			out = append(out, "")
+		}
+		out = append(out, sec...)
+	}
+	return out
+}
+
+// modelSections is tool name's MODELS section, or none when it has no rows.
+func modelSections(vc viewContext, name string) [][]string {
+	pal := vc.pal
+	t := vc.cfg.Tools[name]
 	var mrows []listRowV
-	for _, letter := range sortedKeys(vc.cfg.Models) {
-		spec := vc.cfg.Models[letter]
-		linkable, linked := familyStates(letter, vc)
+	ladder := vc.cfg.ladder(name)
+	if !t.takesEffort() {
+		ladder = nil
+	}
+	if digits := sortedKeys(ladder); len(digits) > 0 {
+		cell := pal.dim + "(" + name + "'s default)" + pal.reset
+		if t.DefaultModel != "" {
+			cell = t.DefaultModel + " " + pal.dim + "(default_model)" + pal.reset
+		}
+		linkable, linked := familyStates(name, "", vc)
+		project := vc.tokenSource(name, digits[0]) == "project"
+		mrows = append(mrows, listRowV{token: digitSpan(digits), cell: cell,
+			badges: rowBadges(vc.launchHint(name, digits[0]), project, linkable, linked, pal)})
+	}
+	for _, letter := range sortedKeys(t.Models) {
+		spec := t.Models[letter]
+		linkable, linked := familyStates(name, letter, vc)
 		note := ""
-		if !spec.Efforts {
+		if !spec.Efforts && t.takesEffort() {
 			note = pal.dim + "no effort digits" + pal.reset
 		}
+		project := vc.projTools[name] || vc.proj.Tools[name].Models[letter]
 		badges := joinBadges(pal, note,
-			rowBadges(letter, vc.projModels[letter], linkable, linked, pal))
+			rowBadges(vc.launchHint(name, letter), project, linkable, linked, pal))
 		mrows = append(mrows, listRowV{token: letter, cell: spec.Model, badges: badges})
 	}
-	header := pal.bold + "MODELS" + pal.reset + "    " +
-		pal.dim + effortsLegend(vc.cfg.Efforts) + pal.reset
-	out = append(out, renderSection(header, mrows, pal)...)
-
-	groups := map[string][]string{}
-	for name, p := range vc.cfg.Profiles {
-		groups[p.Extends] = append(groups[p.Extends], name)
+	if len(mrows) == 0 {
+		return nil
 	}
-	profileRow := func(name string) listRowV {
-		p := vc.cfg.Profiles[name]
-		return listRowV{
-			token: name,
-			cell:  profileCell(p, pal),
-			badges: rowBadges(name, vc.projProfiles[name],
-				vc.globalTokens[name], vc.linked(name), pal),
+	header := pal.bold + "MODELS" + pal.reset + "    " + pal.dim + effortsLegend(ladder) + pal.reset
+	return [][]string{renderSection(header, mrows, pal)}
+}
+
+// profileSections renders those of tool name's profiles: a section per
+// base they extend, then PROFILES for the rest.
+func profileSections(vc viewContext, name string, profiles map[string]Profile) [][]string {
+	pal := vc.pal
+	t := vc.cfg.Tools[name]
+	var sections [][]string
+	groups := map[string][]string{}
+	for pname, p := range profiles {
+		groups[p.Extends] = append(groups[p.Extends], pname)
+	}
+	profileRows := func(names []string) []listRowV {
+		sort.Strings(names)
+		var rows []listRowV
+		for _, pname := range names {
+			p := profiles[pname]
+			hint := vc.launchHint(name, pname)
+			if p.Command != "" && !vc.installed[p.Command] {
+				hint = p.Command + " not on PATH" // link skips it, and it can't launch
+			}
+			rows = append(rows, listRowV{
+				token: pname,
+				cell:  profileCell(p, pal),
+				badges: rowBadges(hint, vc.tokenSource(name, pname) == "project",
+					vc.globalCmds[t.Prefix+pname], vc.linked(t.Prefix+pname), pal),
+			})
 		}
+		return rows
 	}
 	for _, base := range sortedKeys(groups) {
 		if base == "" {
 			continue
 		}
-		sort.Strings(groups[base])
-		var rows []listRowV
-		for _, name := range groups[base] {
-			rows = append(rows, profileRow(name))
-		}
 		header := pal.bold + strings.ToUpper(base) + pal.reset + "  " + pal.dim + "base" + pal.reset
-		out = append(out, "")
-		out = append(out, renderSection(header, rows, pal)...)
+		sections = append(sections, renderSection(header, profileRows(groups[base]), pal))
 	}
 	if names := groups[""]; len(names) > 0 {
-		sort.Strings(names)
-		var rows []listRowV
-		for _, name := range names {
-			rows = append(rows, profileRow(name))
-		}
-		out = append(out, "")
-		out = append(out, renderSection(pal.bold+"PROFILES"+pal.reset, rows, pal)...)
+		sections = append(sections, renderSection(pal.bold+"PROFILES"+pal.reset, profileRows(names), pal))
 	}
-
-	out = append(out, "", footerLine(vc))
-	return out
+	return sections
 }
 
 // maskedEnvName reports whether an env var's value must render masked:
@@ -335,53 +457,66 @@ func maskedEnvName(name string) bool {
 	return false
 }
 
-// uniquePrefixMatch returns the single token arg prefixes, or "".
+// uniquePrefixMatch returns the single Claude token or command name arg
+// prefixes, or "". Command names are every tool's, bare prefixes aside.
 func uniquePrefixMatch(cfg Config, arg string) string {
+	candidates := map[string]bool{}
+	for _, t := range tokensOf(cfg, "claude") {
+		candidates[t] = true
+	}
+	for _, name := range cfg.toolNames() {
+		for _, t := range tokensOf(cfg, name) {
+			candidates[cfg.Tools[name].Prefix+t] = true
+		}
+	}
 	match := ""
-	for _, t := range tokensOf(cfg) {
-		if strings.HasPrefix(t, arg) {
+	for c := range candidates {
+		if strings.HasPrefix(c, arg) {
 			if match != "" {
 				return ""
 			}
-			match = t
+			match = c
 		}
 	}
 	return match
 }
 
-// kindLine explains what shape of shortcut a resolvable token is.
-func kindLine(vc viewContext, token string) string {
+// kindLine explains what shape of shortcut a resolvable token of tool is.
+func kindLine(vc viewContext, tool, token string) string {
 	cfg := vc.cfg
-	if p, ok := cfg.Profiles[token]; ok {
+	t := cfg.Tools[tool]
+	if p, ok := t.Profiles[token]; ok {
 		if p.Extends != "" {
 			return "profile " + vc.pal.dim + "· extends base: " + p.Extends + vc.pal.reset
 		}
 		return "profile"
 	}
-	if spec, ok := cfg.Models[token]; ok {
-		if !spec.Efforts {
+	if spec, ok := t.Models[token]; ok {
+		if !spec.Efforts || !t.takesEffort() {
 			return fmt.Sprintf("model letter: %s · no effort digits", spec.Model)
 		}
 		return fmt.Sprintf("model letter: %s · effort digits %s",
-			spec.Model, digitSpan(sortedKeys(cfg.Efforts)))
+			spec.Model, digitSpan(sortedKeys(cfg.ladder(tool))))
 	}
 	d := string(token[len(token)-1])
 	letter := token[:len(token)-1]
+	if letter == "" {
+		model := t.Name + "'s default model"
+		if t.DefaultModel != "" {
+			model = t.DefaultModel + " (default_model)"
+		}
+		return fmt.Sprintf("digit alone: %s + %s (effort %s)", model, d, cfg.ladder(tool)[d])
+	}
 	return fmt.Sprintf("grammar: %s (%s) + %s (effort %s)",
-		letter, cfg.Models[letter].Model, d, cfg.Efforts[d])
+		letter, t.Models[letter].Model, d, cfg.ladder(tool)[d])
 }
 
-// showView renders everything about one token. The error message is
-// ready for fatal() verbatim.
+// showView renders everything about one Claude token or command name,
+// read as resolveArg reads it. The error message is ready for fatal()
+// verbatim.
 func showView(vc viewContext, arg string) ([]string, error) {
 	pal := vc.pal
-	token := arg
-	res, found, err := resolveToken(vc.cfg, token)
-	if !found && err == nil && len(arg) > 1 && strings.HasPrefix(arg, "c") {
-		if r2, f2, e2 := resolveToken(vc.cfg, arg[1:]); f2 {
-			token, res, found, err = arg[1:], r2, f2, e2
-		}
-	}
+	res, found, err := resolveArg(vc.cfg, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -392,35 +527,55 @@ func showView(vc viewContext, arg string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("%s; run `clau list` to see every token", msg)
 	}
+	t := vc.cfg.Tools[res.Tool]
+	var notes []string
+	token := arg
+	if _, claudeReading, _ := resolveToken(vc.cfg, "claude", arg); claudeReading {
+		// The word may also be another command; the Claude reading wins.
+		if other, tok, ok := toolForCommand(vc.cfg, arg); ok && other.Enabled && tok != "" {
+			if _, f, _ := resolveToken(vc.cfg, other.Name, tok); f {
+				how := fmt.Sprintf(" (run %s itself for that one)", arg)
+				if vc.projTools[other.Name] {
+					how = fmt.Sprintf(", which nothing launches: Claude's reading wins, and a tool only the project defines isn't linked; give %s another prefix", other.Name)
+				}
+				notes = append(notes, fmt.Sprintf("%s also names a %s command%s", arg, other.Name, how))
+			}
+		}
+	} else {
+		token = arg[1:]
+	}
+	command := t.Prefix + token
 
 	row := func(label, value string) string {
 		return fmt.Sprintf("  %-8s  %s", label, value)
 	}
-	out := []string{pal.cyan + token + pal.reset + " → c" + token}
-	out = append(out, row("kind", kindLine(vc, token)))
+	out := []string{pal.cyan + token + pal.reset + " → " + command}
+	out = append(out, row("kind", kindLine(vc, t.Name, token)))
+	out = append(out, row("tool", fmt.Sprintf("%s (prefix %s)", t.Name, t.Prefix)))
 
 	src := "global (" + contractHome(vc.globalPath) + ")"
-	if vc.tokenSource(token) == "project" {
+	if vc.tokenSource(t.Name, token) == "project" {
 		src = "project (" + vc.st.Path + ")"
 	}
 	out = append(out, row("source", src))
 
-	command := "c" + token
 	linkPath := filepath.Join(vc.dir, linkFileName(command, vc.goos))
+	exe := cmp.Or(res.Command, t.Command)
 	switch {
 	case isOwned(linkPath, vc.clauPath):
 		out = append(out, row("linked", "yes → "+contractHome(linkPath)))
-	case vc.globalTokens[token]:
+	case !t.Enabled: // link skips it, and its commands can't launch
+		out = append(out, row("linked", "no "+pal.dim+"— "+t.Name+" is disabled"+pal.reset))
+	case !vc.installed[exe]:
+		out = append(out, row("linked", "no "+pal.dim+"— "+exe+" not on PATH"+pal.reset))
+	case vc.globalCmds[command]:
 		out = append(out, row("linked", "no "+pal.yellow+"— run clau link"+pal.reset))
 	default:
-		out = append(out, row("linked", "no "+pal.dim+"— project shortcuts launch as c "+token+pal.reset))
+		out = append(out, row("linked", "no "+pal.dim+"— project shortcuts launch as "+vc.launchHint(t.Name, token)+pal.reset))
 	}
 
-	target := vc.cfg.Claude
-	if res.Claude != "" {
-		target = res.Claude
-	}
-	out = append(out, row("launches", strings.Join(append([]string{target}, res.Flags...), " ")))
+	target, args := launchArgv(vc.cfg, res, nil)
+	out = append(out, row("launches", strings.Join(append([]string{target}, args...), " ")))
 
 	for i, k := range sortedKeys(res.Env) {
 		v := res.Env[k]
@@ -433,14 +588,35 @@ func showView(vc viewContext, arg string) ([]string, error) {
 		}
 		out = append(out, row(label, k+"="+v))
 	}
+
+	if n := adapterFor(t).note(res); n != "" {
+		notes = append([]string{n}, notes...)
+	}
+	if !t.Enabled {
+		notes = append(notes, fmt.Sprintf("%s is disabled ([tools.%s] enabled = false)", t.Name, t.Name))
+	}
+	for i, n := range notes {
+		label := ""
+		if i == 0 {
+			label = "note"
+		}
+		out = append(out, row(label, n))
+	}
 	return out, nil
 }
 
 func cmdList(args []string) {
+	const usage = "clau list [--tokens] [--dir DIR]; clau list --tokens --tool NAME"
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	tokens := fs.Bool("tokens", false, "print bare tokens only")
+	tool := fs.String("tool", "claude", "with --tokens: the tool whose tokens to print")
 	dir := fs.String("dir", defaultLinkDir(), "directory checked for links")
-	parseFlagsOnly(fs, args, "clau list [--tokens] [--dir DIR]")
+	parseFlagsOnly(fs, args, usage)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "tool" && !*tokens {
+			fatal("usage: %s", usage)
+		}
+	})
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = "."
@@ -450,7 +626,10 @@ func cmdList(args []string) {
 		fatal("%v", err)
 	}
 	if *tokens {
-		for _, t := range tokensOf(cfg) {
+		if _, ok := cfg.Tools[*tool]; !ok {
+			fatal("unknown tool %q", *tool)
+		}
+		for _, t := range tokensOf(cfg, *tool) {
 			fmt.Println(t)
 		}
 		return
@@ -506,16 +685,54 @@ func newViewContext(cfg Config, st ProjectStatus, dir string) viewContext {
 		if g, err := loadConfig(configPath()); err == nil {
 			globalCfg = g
 		}
-		vc.projModels, vc.projProfiles, vc.projEfforts, _ = projectDeclarations(st.Path)
+		vc.proj, _ = projectDeclarations(st.Path)
+		vc.projTools = map[string]bool{}
+		for name := range cfg.Tools {
+			if _, ok := globalCfg.Tools[name]; !ok {
+				vc.projTools[name] = true
+			}
+		}
 	}
-	vc.globalTokens = map[string]bool{}
-	for _, t := range tokensOf(globalCfg) {
-		vc.globalTokens[t] = true
+	found := map[string]bool{} // command → on PATH, looked up once
+	installed := func(command string) bool {
+		if _, ok := found[command]; !ok {
+			found[command] = onPath(command)
+		}
+		return found[command]
 	}
+	for _, t := range cfg.Tools {
+		installed(t.Command)
+		for _, p := range t.Profiles {
+			if p.Command != "" {
+				installed(p.Command)
+			}
+		}
+	}
+	// clau link checks the global config's commands, so this does too.
+	vc.globalCmds = tokenCommands(globalCfg, installed)
+	vc.installed = found
 	return vc
 }
 
-const starterConfig = `# clau configuration — https://github.com/usmanbashir/clau
+// starterText is the config clau init writes, every example commented
+// out. The Codex and agy models headers are active, though empty, so an
+// uncommented letter lands in its own tool's table. codexLetters and
+// source (the command whose catalog they came from) fill the Codex
+// letters; with no letters it shows fixed examples.
+func starterText(codexLetters []string, source string) string {
+	codex := []string{
+		"# Examples; `codex debug models` lists the slugs your account has:",
+		`#s = "gpt-6.2-sol"`,
+		`#l = "gpt-6-luna"`,
+	}
+	if len(codexLetters) > 0 {
+		codex = append([]string{"# From " + source + ":"}, codexLetters...)
+	}
+	return starterClaude + starterCodex + strings.Join(codex, "\n") + "\n" + starterRest
+}
+
+const starterClaude = `# clau configuration — https://github.com/usmanbashir/clau
+# launch your coding agent pre-configured in one word
 # Shortcut grammar: <letter><digit>. Letters come from [models]; the digit
 # 1..5 maps to effort low medium high xhigh max. co5 = opus at max effort.
 
@@ -592,10 +809,108 @@ h = "haiku"
 #flags = ["--bare", "--strict-mcp-config"]
 `
 
+const starterCodex = `
+# Codex: commands start with x. With no setup, x4 runs Codex's own
+# default model at effort xhigh (digits as above).
+#[tools.codex]
+#default_model = "gpt-6.2-sol"  # the model digit-only commands use
+
+# A letter gives x<letter> and x<letter><digit>.
+[tools.codex.models]
+`
+
+const starterRest = `
+# A profile for a local model (the command is x<name>):
+#[tools.codex.profiles.local]
+#flags = ["--oss", "--local-provider", "ollama"]
+#model = "gemma4:12b"
+
+# agy: commands start with a. Take a slug from "agy models" without its
+# effort (gemini-4-neon-high is gemini-4-neon); the digit picks that.
+[tools.agy.models]
+#n = "gemini-4-neon"
+
+# Any other agent CLI: name it, give it a free prefix letter and say how
+# it takes a model and an effort. Uncomment both headers with their keys.
+#[tools.pi]
+#prefix = "p"
+#model_flag = "--model"
+#effort_flag = "--thinking"
+#[tools.pi.models]
+#o = "anthropic/claude-opus-5-5"
+`
+
+// codexStarterLetters turns Codex's catalog into commented letter lines:
+// the newest listed model of each family, by priority.
+func codexStarterLetters(catalog []byte) []string {
+	models, err := parseCodexCatalog(catalog)
+	if err != nil {
+		return nil
+	}
+	slices.SortStableFunc(models, func(a, b codexModel) int { return cmp.Compare(a.Priority, b.Priority) })
+	seenFamily, takenLetter := map[string]bool{}, map[byte]bool{}
+	var lines []string
+	for _, m := range models {
+		parts := codexFamilyRe.FindStringSubmatch(m.Slug)
+		if m.Visibility != "list" || parts == nil {
+			continue
+		}
+		family := parts[1]
+		if seenFamily[family] {
+			continue
+		}
+		seenFamily[family] = true
+		if takenLetter[family[0]] {
+			continue
+		}
+		takenLetter[family[0]] = true
+		lines = append(lines, fmt.Sprintf("#%c = %q", family[0], m.Slug))
+	}
+	return lines
+}
+
+// codexFamilyRe matches a slug ending in a version segment and a family
+// name, as in gpt-6.2-sol, and captures the family.
+var codexFamilyRe = regexp.MustCompile(`(?:^|-)[0-9][^-]*-([a-z]+)$`)
+
+// seedCodexLetters asks command for Codex's catalog, in the order doctor
+// does (tryCodexCatalogs), moving on from a catalog that gives no letters.
+// source is the command line that answered, empty when neither gave any.
+func seedCodexLetters(command string, run runner) (letters []string, source string) {
+	args, err := tryCodexCatalogs(command, run, func(out []byte) error {
+		if letters = codexStarterLetters(out); len(letters) == 0 {
+			return errors.New("no letters in the catalog")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, ""
+	}
+	return letters, command + " " + strings.Join(args, " ")
+}
+
 func cmdInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	force := fs.Bool("force", false, "overwrite an existing config")
-	parseFlagsOnly(fs, args, "clau init [--force]")
+	print := fs.Bool("print", false, "write the starter config to stdout instead")
+	parseFlagsOnly(fs, args, "clau init [--force] [--print]")
+	starter := func() string {
+		// The config being replaced or added to may name another Codex. One
+		// that doesn't load can't, and init is how to replace it.
+		cfg, err := loadConfig(configPath())
+		if err != nil {
+			cfg = defaultConfig()
+		}
+		codex := cfg.Tools["codex"].Command
+		if !onPath(codex) {
+			return starterText(nil, "")
+		}
+		return starterText(seedCodexLetters(codex, probe))
+	}
+	if *print {
+		fmt.Print(starter())
+		return
+	}
 	path := configPath()
 	if _, err := os.Stat(path); err == nil && !*force {
 		fatal("%s already exists (use --force to overwrite)", path)
@@ -603,14 +918,14 @@ func cmdInit(args []string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		fatal("%v", err)
 	}
-	if err := os.WriteFile(path, []byte(starterConfig), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(starter()), 0o644); err != nil {
 		fatal("%v", err)
 	}
 	fmt.Printf("wrote %s\n", path)
 }
 
 type finding struct {
-	Level string // "ok", "warn", "fail"
+	Level string // "ok", "note", "warn", "fail"
 	Msg   string
 }
 
@@ -620,51 +935,160 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 	}
 	var fs []finding
 	fs = append(fs, finding{"ok", fmt.Sprintf("config: %s", configPath())})
-	if _, err := exec.LookPath(cfg.Claude); err != nil {
-		fs = append(fs, finding{"fail", fmt.Sprintf("exec target %q not found on PATH", cfg.Claude)})
-	} else {
-		fs = append(fs, finding{"ok", fmt.Sprintf("exec target %q found", cfg.Claude)})
+	for _, name := range cfg.toolNames() {
+		fs = append(fs, commandFinding(cfg, name, dir, clauPath, goos))
+		fs = append(fs, profileCommandFindings(cfg, name)...)
 	}
 	if !dirOnPath(dir) {
 		fs = append(fs, finding{"warn", fmt.Sprintf("link dir %s is not on PATH", dir)})
 	} else {
 		fs = append(fs, finding{"ok", fmt.Sprintf("link dir %s is on PATH", dir)})
 	}
-	profiles := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		profiles = append(profiles, name)
-	}
-	sort.Strings(profiles)
-	for _, name := range profiles {
-		if _, found, _ := resolveToken(Config{Models: cfg.Models, Efforts: cfg.Efforts}, name); found {
-			fs = append(fs, finding{"warn", fmt.Sprintf("profile %q shadows grammar token %q", name, name)})
-		}
+	for _, name := range cfg.toolNames() {
+		fs = append(fs, shadowFindings(cfg, name)...)
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			name := strings.TrimSuffix(e.Name(), ".cmd")
-			if name == "clau" {
+			if name == "clau" || name == "" {
 				continue
 			}
 			path := filepath.Join(dir, e.Name())
 			if !isOwned(path, clauPath) {
 				continue
 			}
-			token := strings.TrimPrefix(name, "c")
-			if token == "" {
-				continue
+			t, token, ok := toolForCommand(cfg, name)
+			why := ""
+			switch {
+			case !ok:
+				why = fmt.Sprintf("no tool uses the prefix %q", name[:1])
+			case !t.Enabled:
+				why = t.Name + " is disabled"
+			case token == "":
+				// The bare prefix: the tool's launcher.
+			default:
+				if _, found, err := resolveToken(cfg, t.Name, token); !found || err != nil {
+					why = fmt.Sprintf("token %q no longer resolves", token)
+				}
 			}
-			if _, found, err := resolveToken(cfg, token); !found || err != nil {
-				fs = append(fs, finding{"warn", fmt.Sprintf("stale link %s (token %q no longer resolves); run `clau link`", e.Name(), token)})
+			if why != "" {
+				fs = append(fs, finding{"warn", fmt.Sprintf("stale link %s (%s); run `clau link`", e.Name(), why)})
 			}
 		}
 	}
-	for _, name := range linkNames(cfg) {
-		if foreign := foreignInPath(name, dir, clauPath, goos); foreign != "" {
-			fs = append(fs, finding{"warn", fmt.Sprintf("command %s would collide with %s", name, foreign)})
+	// link makes no command whose binary is missing, so none can collide.
+	for _, e := range linkEntries(cfg) {
+		if !onPath(e.Command) {
+			continue
+		}
+		if foreign := foreignInPath(e.Name, dir, clauPath, goos); foreign != "" {
+			fs = append(fs, finding{"warn", fmt.Sprintf("command %s would collide with %s", e.Name, foreign)})
 		}
 	}
 	return fs
+}
+
+// commandFinding reports whether tool's binary can be run. A missing one
+// fails only when a linked command would launch it.
+func commandFinding(cfg Config, tool, dir, clauPath, goos string) finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return finding{"ok", tool + ": disabled"}
+	}
+	if onPath(t.Command) {
+		return finding{"ok", fmt.Sprintf("%s: exec target %q found", tool, t.Command)}
+	}
+	linked := 0
+	for _, e := range linkEntries(cfg) {
+		// A profile with its own binary doesn't launch the tool's.
+		if e.Tool == tool && e.Command == t.Command &&
+			isOwned(filepath.Join(dir, linkFileName(e.Name, goos)), clauPath) {
+			linked++
+		}
+	}
+	missing := fmt.Sprintf("%s: exec target %q not found on PATH", tool, t.Command)
+	switch linked {
+	case 0:
+		return finding{"warn", fmt.Sprintf("%s; set [tools.%s] enabled = false if you don't use it", missing, tool)}
+	case 1:
+		return finding{"fail", missing + ", and 1 linked command launches it"}
+	}
+	return finding{"fail", fmt.Sprintf("%s, and %d linked commands launch it", missing, linked)}
+}
+
+// profileCommandFindings warns about tool's profiles whose own binary
+// isn't on PATH: `clau link` makes no command for them, and they can't
+// launch. A disabled tool's profiles can't launch anyway, so get none.
+func profileCommandFindings(cfg Config, tool string) []finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return nil
+	}
+	var fs []finding
+	for _, name := range sortedKeys(t.Profiles) {
+		// The tool's own binary is commandFinding's to report.
+		if c := t.Profiles[name].Command; c != "" && c != t.Command && !onPath(c) {
+			fs = append(fs, finding{"warn", fmt.Sprintf("%s profile %q: command %q not found on PATH", tool, name, c)})
+		}
+	}
+	return fs
+}
+
+// shadowFindings warns about tool's profiles that take over a grammar
+// token. A disabled tool's commands can't launch, so it gets none.
+func shadowFindings(cfg Config, tool string) []finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return nil
+	}
+	bare := t
+	bare.Profiles = nil
+	grammar := Config{Efforts: cfg.Efforts, Tools: map[string]Tool{tool: bare}}
+	var fs []finding
+	for _, name := range sortedKeys(t.Profiles) {
+		_, found, err := resolveToken(grammar, tool, name)
+		// A tool that takes no efforts has no digit tokens to shadow.
+		if found && (err == nil || t.takesEffort()) {
+			fs = append(fs, finding{"warn", fmt.Sprintf("%sprofile %q shadows grammar token %q", toolLabel(tool), name, name)})
+		}
+	}
+	return fs
+}
+
+// projectDefines lists what an applied project file declares: Claude's
+// letters and profiles, then each other tool's under its name, then the
+// tools only the project defines.
+func projectDefines(path string) []string {
+	decl, err := projectDeclarations(path)
+	if err != nil {
+		return nil
+	}
+	var parts []string
+	tools := Config{Tools: map[string]Tool{}}
+	for name := range decl.Tools {
+		tools.Tools[name] = Tool{}
+	}
+	for _, name := range tools.toolNames() {
+		d := decl.Tools[name]
+		if len(d.Models) > 0 {
+			parts = append(parts, toolLabel(name)+"models: "+strings.Join(sortedKeys(d.Models), ", "))
+		}
+		if len(d.Profiles) > 0 {
+			parts = append(parts, toolLabel(name)+"profiles: "+strings.Join(sortedKeys(d.Profiles), ", "))
+		}
+	}
+	if global, err := loadConfig(configPath()); err == nil {
+		var added []string
+		for _, name := range sortedKeys(decl.Tools) {
+			if _, ok := global.Tools[name]; !ok {
+				added = append(added, name)
+			}
+		}
+		if len(added) > 0 {
+			parts = append(parts, "tools: "+strings.Join(added, ", "))
+		}
+	}
+	return parts
 }
 
 // projectFindings reports the project layer's state for doctor. Nothing
@@ -680,27 +1104,8 @@ func projectFindings(st ProjectStatus, store map[string]string, corrupt bool) []
 		fs = append(fs, finding{"ok", "no project config in effect"})
 	case st.Applied:
 		fs = append(fs, finding{"ok", fmt.Sprintf("project config %s trusted and applied", st.Path)})
-		if models, profiles, _, err := projectDeclarations(st.Path); err == nil {
-			var parts []string
-			if len(models) > 0 {
-				keys := make([]string, 0, len(models))
-				for k := range models {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				parts = append(parts, "models: "+strings.Join(keys, ", "))
-			}
-			if len(profiles) > 0 {
-				names := make([]string, 0, len(profiles))
-				for n := range profiles {
-					names = append(names, n)
-				}
-				sort.Strings(names)
-				parts = append(parts, "profiles: "+strings.Join(names, ", "))
-			}
-			if len(parts) > 0 {
-				fs = append(fs, finding{"ok", "project layer defines " + strings.Join(parts, "; ")})
-			}
+		if parts := projectDefines(st.Path); len(parts) > 0 {
+			fs = append(fs, finding{"ok", "project layer defines " + strings.Join(parts, "; ")})
 		}
 	case st.Changed:
 		fs = append(fs, finding{"warn", fmt.Sprintf("project config %s changed since it was trusted; launches will fail until `clau trust`", st.Path)})
@@ -731,6 +1136,7 @@ func cmdDoctor(args []string) {
 	}
 	findings := doctorFindings(cfg, cfgErr, *dir, clauPath, runtime.GOOS)
 	if cfgErr == nil {
+		findings = append(findings, modelFindings(cfg, probe, onPath)...)
 		if cwd, err := os.Getwd(); err == nil {
 			if _, st, effErr := loadEffectiveConfig(cwd, false); effErr != nil {
 				findings = append(findings, finding{"fail", fmt.Sprintf("project config: %v", effErr)})
@@ -781,7 +1187,7 @@ func cmdTrust(args []string) {
 	if err != nil {
 		fatal("%v", err)
 	}
-	if _, err := applyConfigData(global, proj, data); err != nil {
+	if _, err := applyConfigData(global, proj, data, true); err != nil {
 		fatal("refusing to trust: %v", err)
 	}
 	hash := hashBytes(data)

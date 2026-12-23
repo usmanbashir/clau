@@ -149,7 +149,7 @@ func loadEffectiveConfig(cwd string, enforce bool) (Config, ProjectStatus, error
 		}
 		return global, st, nil
 	}
-	layered, err := applyConfigData(global, proj, data)
+	layered, err := applyConfigData(global, proj, data, true)
 	if err != nil {
 		return Config{}, st, err
 	}
@@ -157,22 +157,43 @@ func loadEffectiveConfig(cwd string, enforce bool) (Config, ProjectStatus, error
 	return layered, st, nil
 }
 
+// toolDecl is what a project file declares for one tool.
+type toolDecl struct {
+	Models, Profiles map[string]bool
+	Efforts          bool // [tools.<name>.efforts] is non-empty
+}
+
+// projectDecl is what a project file itself declares, for provenance
+// display.
+type projectDecl struct {
+	Efforts bool                // the top-level [efforts] is non-empty
+	Tools   map[string]toolDecl // "claude" also gets the top-level [models] and [profiles]
+}
+
+func keySet[V any](m map[string]V) map[string]bool {
+	set := make(map[string]bool, len(m))
+	for k := range m {
+		set[k] = true
+	}
+	return set
+}
+
 // projectDeclarations reports which model keys and profile names the
-// project file itself declares, and whether it declares a non-empty
-// [efforts] table (which replaces the whole ladder, see applyConfigFile),
-// for provenance display. The file has already been validated by the
-// time this is called.
-func projectDeclarations(path string) (models, profiles map[string]bool, efforts bool, err error) {
+// project file itself declares for each tool, and which non-empty
+// efforts tables it has (a non-empty one replaces that whole ladder, see
+// applyConfigData). The file has already been validated by the time
+// this is called.
+func projectDeclarations(path string) (projectDecl, error) {
 	var raw rawConfig
-	if _, err = toml.DecodeFile(path, &raw); err != nil {
-		return nil, nil, false, err
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		return projectDecl{}, err
 	}
-	models, profiles = map[string]bool{}, map[string]bool{}
-	for k := range raw.Models {
-		models[k] = true
+	decl := projectDecl{Efforts: len(raw.Efforts) > 0, Tools: map[string]toolDecl{}}
+	for name, rt := range claudeAliases(raw) {
+		decl.Tools[name] = toolDecl{
+			Models: keySet(rt.Models), Profiles: keySet(rt.Profiles),
+			Efforts: len(rt.Efforts) > 0,
+		}
 	}
-	for k := range raw.Profiles {
-		profiles[k] = true
-	}
-	return models, profiles, len(raw.Efforts) > 0, nil
+	return decl, nil
 }

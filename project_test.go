@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -144,8 +145,8 @@ func TestLoadEffectiveConfigTrustedApplies(t *testing.T) {
 	if !st.Trusted || !st.Applied || st.Path != proj {
 		t.Errorf("status = %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "haiku" {
-		t.Errorf("project layer not applied: %+v", cfg.Profiles["rev"])
+	if cfg.Tools["claude"].Profiles["rev"].Model != "haiku" {
+		t.Errorf("project layer not applied: %+v", cfg.Tools["claude"].Profiles["rev"])
 	}
 }
 
@@ -169,8 +170,8 @@ func TestLoadEffectiveConfigUntrustedNoEnforce(t *testing.T) {
 	if st.Path != proj || st.Trusted || st.Applied || st.Changed {
 		t.Errorf("status = %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "opus" {
-		t.Errorf("untrusted layer leaked into config: %+v", cfg.Profiles["rev"])
+	if cfg.Tools["claude"].Profiles["rev"].Model != "opus" {
+		t.Errorf("untrusted layer leaked into config: %+v", cfg.Tools["claude"].Profiles["rev"])
 	}
 }
 
@@ -199,7 +200,7 @@ func TestLoadEffectiveConfigEnvSkips(t *testing.T) {
 	if st.Path != "" {
 		t.Errorf("status = %+v, want no project", st)
 	}
-	if _, ok := cfg.Profiles["rev"]; ok {
+	if _, ok := cfg.Tools["claude"].Profiles["rev"]; ok {
 		t.Error("project profile applied despite CLAU_NO_PROJECT")
 	}
 }
@@ -219,8 +220,8 @@ func TestLoadEffectiveConfigGlobalIsProjectFile(t *testing.T) {
 	if st.Path != "" {
 		t.Errorf("global file must not double-apply as project layer: %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "haiku" {
-		t.Errorf("global config lost: %+v", cfg.Profiles)
+	if cfg.Tools["claude"].Profiles["rev"].Model != "haiku" {
+		t.Errorf("global config lost: %+v", cfg.Tools["claude"].Profiles)
 	}
 }
 
@@ -234,23 +235,31 @@ func TestLoadEffectiveConfigTrustedParseError(t *testing.T) {
 }
 
 func TestProjectDeclarations(t *testing.T) {
-	p := filepath.Join(t.TempDir(), ".clau.toml")
-	body := "[models]\ng = \"glm-5.2\"\n\n[profiles.deploy]\nflags = [\"-p\"]\n"
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	models, profiles, efforts, err := projectDeclarations(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !models["g"] || len(models) != 1 {
-		t.Errorf("models = %v", models)
-	}
-	if !profiles["deploy"] || len(profiles) != 1 {
-		t.Errorf("profiles = %v", profiles)
-	}
-	if efforts {
-		t.Error("no [efforts] table, but efforts reported as declared")
+	// [models] and [profiles] are aliases of [tools.claude.models] and
+	// [tools.claude.profiles]; either spelling declares Claude's.
+	for _, body := range []string{
+		"[models]\ng = \"glm-5.2\"\n\n[profiles.deploy]\nflags = [\"-p\"]\n",
+		"[tools.claude.models]\ng = \"glm-5.2\"\n\n[tools.claude.profiles.deploy]\nflags = [\"-p\"]\n",
+	} {
+		p := filepath.Join(t.TempDir(), ".clau.toml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		decl, err := projectDeclarations(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claude := decl.Tools["claude"]
+		models, profiles := claude.Models, claude.Profiles
+		if !models["g"] || len(models) != 1 {
+			t.Errorf("%q: models = %v", body, models)
+		}
+		if !profiles["deploy"] || len(profiles) != 1 {
+			t.Errorf("%q: profiles = %v", body, profiles)
+		}
+		if decl.Efforts || claude.Efforts {
+			t.Errorf("%q: no [efforts] table, but efforts reported as declared", body)
+		}
 	}
 }
 
@@ -259,18 +268,136 @@ func TestProjectDeclarationsEfforts(t *testing.T) {
 	if err := os.WriteFile(p, []byte("[efforts]\n6 = \"max\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, _, efforts, err := projectDeclarations(p)
+	decl, err := projectDeclarations(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !efforts {
+	if !decl.Efforts {
 		t.Error("[efforts] table not reported as declared")
 	}
 	// An empty table is inert (applyConfigFile keeps the global ladder).
 	if err := os.WriteFile(p, []byte("[efforts]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, efforts, err = projectDeclarations(p); err != nil || efforts {
-		t.Errorf("empty [efforts]: efforts=%v err=%v, want false nil", efforts, err)
+	if decl, err = projectDeclarations(p); err != nil || decl.Efforts {
+		t.Errorf("empty [efforts]: efforts=%v err=%v, want false nil", decl.Efforts, err)
+	}
+}
+
+func TestProjectDeclarationsTools(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".clau.toml")
+	body := `
+[tools.codex.models]
+s = "gpt-6.2-sol"
+[tools.codex.efforts]
+6 = "ultra"
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+
+[tools.kiro]
+prefix = "k"
+model_flag = "--model"
+[tools.kiro.efforts]
+`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decl, err := projectDeclarations(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := projectDecl{Tools: map[string]toolDecl{
+		"codex": {Models: map[string]bool{"s": true}, Profiles: map[string]bool{"rev": true}, Efforts: true},
+		"kiro":  {Models: map[string]bool{}, Profiles: map[string]bool{}},
+	}}
+	if !reflect.DeepEqual(decl, want) {
+		t.Errorf("decl = %+v\nwant   %+v", decl, want)
+	}
+}
+
+func TestApplyProjectLayerTools(t *testing.T) {
+	base, err := loadConfig(writeConfig(t, `
+[tools.codex.models]
+s = "gpt-6.2-sol"
+[tools.codex.profiles.rev]
+model = "gpt-6.2-sol"
+flags = ["-s", "read-only"]
+
+[tools.pi]
+prefix = "p"
+model_flag = "--model"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layered, err := applyConfigData(base, "proj", []byte(`
+[tools.codex]
+enabled = false
+[tools.codex.models]
+t = "gpt-6.1-terra"
+[tools.codex.profiles.rev]
+model = "other"
+[tools.codex.efforts]
+6 = "ultra"
+
+[tools.agy]
+model_flag = "--model-id"
+
+[tools.kiro]
+prefix = "k"
+model_flag = "--model"
+args = ["chat"]
+`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex := layered.Tools["codex"]
+	if codex.Models["s"].Model != "gpt-6.2-sol" || codex.Models["t"].Model != "gpt-6.1-terra" {
+		t.Errorf("codex models must merge per key, got %v", codex.Models)
+	}
+	if rev := codex.Profiles["rev"]; rev.Model != "other" || len(rev.Flags) != 0 {
+		t.Errorf("project rev must replace global rev wholesale, got %+v", rev)
+	}
+	if got := layered.ladder("codex"); !reflect.DeepEqual(got, map[string]string{"6": "ultra"}) {
+		t.Errorf("codex ladder = %v", got)
+	}
+	if got := layered.ladder("claude"); !reflect.DeepEqual(got, defaultConfig().Efforts) {
+		t.Errorf("claude ladder = %v, want the shared five", got)
+	}
+	if codex.Enabled {
+		t.Error("codex still enabled")
+	}
+	if got := layered.Tools["agy"].ModelFlag; !reflect.DeepEqual(got, []string{"--model-id"}) {
+		t.Errorf("agy model_flag = %v", got)
+	}
+	kiro := layered.Tools["kiro"]
+	if kiro.Prefix != "k" || kiro.Command != "kiro" || !kiro.Enabled ||
+		!reflect.DeepEqual(kiro.ModelFlag, []string{"--model"}) || !reflect.DeepEqual(kiro.Args, []string{"chat"}) {
+		t.Errorf("kiro = %+v", kiro)
+	}
+	if bc := base.Tools["codex"]; !bc.Enabled || len(bc.Models) != 1 || len(bc.Profiles["rev"].Flags) != 2 {
+		t.Errorf("layering mutated the global codex tool: %+v", bc)
+	}
+	if _, ok := base.Tools["kiro"]; ok {
+		t.Error("layering leaked a project tool into the global config")
+	}
+
+	for _, body := range []string{"[tools.codex]\nprefix = \"q\"\n", "[tools.pi]\nprefix = \"q\"\n"} {
+		_, err := applyConfigData(base, "proj", []byte(body), true)
+		if err == nil || !strings.Contains(err.Error(), "can't be set in a project file") {
+			t.Errorf("%q: err = %v", body, err)
+		}
+	}
+	if _, err := applyConfigData(base, "global", []byte("[tools.codex]\nprefix = \"q\"\n"), false); err != nil {
+		t.Errorf("a global layer may set a prefix: %v", err)
+	}
+
+	off, err := applyConfigData(base, "global", []byte("[tools.codex]\nenabled = false\n"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = applyConfigData(off, "proj", []byte("[tools.grok]\nprefix = \"x\"\nmodel_flag = \"-m\"\n"), true)
+	if err == nil || !strings.Contains(err.Error(), "global config gives it to codex") {
+		t.Errorf("project tool on a disabled tool's prefix: err = %v", err)
 	}
 }
