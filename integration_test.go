@@ -980,3 +980,28 @@ func TestIntegrationListTokensForTool(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationInitPrint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("X"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(buildClau(t), "init", "--print")
+	cmd.Env = append(os.Environ(), "CLAU_CONFIG="+path, "PATH="+t.TempDir())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("init --print: %v", err)
+	}
+	for _, want := range []string{"[tools.codex.models]", "clau configuration"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("stdout lacks %q:\n%s", want, out)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "X" {
+		t.Errorf("init --print changed the config: %q", data)
+	}
+}

@@ -367,7 +367,7 @@ Management (clau only):
   clau list [--tokens] [--dir DIR] every shortcut at a glance, grouped
   clau show <token> [--dir DIR]    everything about one shortcut
   clau run <token> [args...]       explicit launcher (errors on unknown token)
-  clau init [--force]              write a starter config
+  clau init [--force] [--print]    write (or print) a starter config
   clau trust [--show]              allow (or print) the project .clau.toml
   clau untrust                     revoke trust for the project config
   clau doctor [--dir DIR]          check config, claude, PATH, links

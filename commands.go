@@ -1,11 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -666,7 +669,23 @@ func newViewContext(cfg Config, st ProjectStatus, dir string) viewContext {
 	return vc
 }
 
-const starterConfig = `# clau configuration — https://github.com/usmanbashir/clau
+// starterText is the config clau init writes, every example commented
+// out. codexLetters and source (the command whose catalog they came
+// from) fill the Codex letters; with no letters it shows fixed examples.
+func starterText(codexLetters []string, source string) string {
+	codex := []string{
+		"# Examples; `codex debug models` lists the slugs your account has:",
+		`#s = "gpt-6.2-sol"`,
+		`#l = "gpt-6-luna"`,
+	}
+	if len(codexLetters) > 0 {
+		codex = append([]string{"# From " + source + ":"}, codexLetters...)
+	}
+	return starterClaude + starterCodex + strings.Join(codex, "\n") + "\n" + starterRest
+}
+
+const starterClaude = `# clau configuration — https://github.com/usmanbashir/clau
+# launch your coding agent pre-configured in one word
 # Shortcut grammar: <letter><digit>. Letters come from [models]; the digit
 # 1..5 maps to effort low medium high xhigh max. co5 = opus at max effort.
 
@@ -743,10 +762,100 @@ h = "haiku"
 #flags = ["--bare", "--strict-mcp-config"]
 `
 
+const starterCodex = `
+# Codex: commands start with x. With no setup, x4 runs Codex's own
+# default model at effort xhigh (digits as above).
+#[tools.codex]
+#default_model = "gpt-6.2-sol"  # the model digit-only commands use
+
+# A letter gives x<letter> and x<letter><digit>.
+#[tools.codex.models]
+`
+
+const starterRest = `
+# A profile for a local model (the command is x<name>):
+#[tools.codex.profiles.local]
+#flags = ["--oss", "--local-provider", "ollama"]
+#model = "gemma4:12b"
+
+# agy: commands start with a. Model slugs come from "agy models".
+#[tools.agy.models]
+#n = "gemini-4-neon"
+
+# Any other agent CLI: name it, give it a free prefix letter and say how
+# it takes a model and an effort.
+#[tools.pi]
+#prefix = "p"
+#model_flag = "--model"
+#effort_flag = "--thinking"
+#[tools.pi.models]
+#o = "anthropic/claude-opus-5-5"
+`
+
+// codexStarterLetters turns Codex's catalog into commented letter lines:
+// the newest listed model of each family, by priority.
+func codexStarterLetters(catalog []byte) []string {
+	models, err := parseCodexCatalog(catalog)
+	if err != nil {
+		return nil
+	}
+	slices.SortStableFunc(models, func(a, b codexModel) int { return cmp.Compare(a.Priority, b.Priority) })
+	seenFamily, takenLetter := map[string]bool{}, map[byte]bool{}
+	var lines []string
+	for _, m := range models {
+		parts := codexFamilyRe.FindStringSubmatch(m.Slug)
+		if m.Visibility != "list" || parts == nil {
+			continue
+		}
+		family := parts[1]
+		if seenFamily[family] {
+			continue
+		}
+		seenFamily[family] = true
+		if takenLetter[family[0]] {
+			continue
+		}
+		takenLetter[family[0]] = true
+		lines = append(lines, fmt.Sprintf("#%c = %q", family[0], m.Slug))
+	}
+	return lines
+}
+
+// codexFamilyRe matches a slug ending in a version segment and a family
+// name, as in gpt-6.2-sol, and captures the family.
+var codexFamilyRe = regexp.MustCompile(`(?:^|-)[0-9][^-]*-([a-z]+)$`)
+
+// seedCodexLetters asks Codex for its catalog, in the order doctor does:
+// the account's first, then the one built into the binary. source is the
+// command that answered, empty when neither gave any letters.
+func seedCodexLetters(run runner) (letters []string, source string) {
+	for _, args := range [][]string{{"debug", "models"}, {"debug", "models", "--bundled"}} {
+		out, err := run("codex", args...)
+		if err != nil {
+			continue
+		}
+		if letters = codexStarterLetters(out); len(letters) > 0 {
+			return letters, "codex " + strings.Join(args, " ")
+		}
+	}
+	return nil, ""
+}
+
 func cmdInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	force := fs.Bool("force", false, "overwrite an existing config")
-	parseFlagsOnly(fs, args, "clau init [--force]")
+	print := fs.Bool("print", false, "write the starter config to stdout instead")
+	parseFlagsOnly(fs, args, "clau init [--force] [--print]")
+	starter := func() string {
+		if !onPath("codex") {
+			return starterText(nil, "")
+		}
+		return starterText(seedCodexLetters(probe))
+	}
+	if *print {
+		fmt.Print(starter())
+		return
+	}
 	path := configPath()
 	if _, err := os.Stat(path); err == nil && !*force {
 		fatal("%s already exists (use --force to overwrite)", path)
@@ -754,7 +863,7 @@ func cmdInit(args []string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		fatal("%v", err)
 	}
-	if err := os.WriteFile(path, []byte(starterConfig), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(starter()), 0o644); err != nil {
 		fatal("%v", err)
 	}
 	fmt.Printf("wrote %s\n", path)

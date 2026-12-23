@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -175,5 +177,23 @@ func TestModelFindingsAgy(t *testing.T) {
 	modelFindings(defaultConfig(), fakeRunner(nil, &calls), installed)
 	if len(calls) != 0 {
 		t.Errorf("probed with no letters: %q", calls)
+	}
+}
+
+func TestProbeDiscardsStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	out, err := probe("sh", "-c", "echo out; echo noise >&2")
+	if err != nil || string(out) != "out\n" {
+		t.Errorf("probe = %q, %v", out, err)
+	}
+	_, err = probe("sh", "-c", "echo noise >&2; exit 1")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("err = %v, want an exit error", err)
+	}
+	if len(exit.Stderr) != 0 {
+		t.Errorf("stderr was captured: %q", exit.Stderr)
 	}
 }

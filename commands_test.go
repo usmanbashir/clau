@@ -267,19 +267,108 @@ func TestDoctorConfigError(t *testing.T) {
 }
 
 func TestStarterConfigIsValidAndInert(t *testing.T) {
-	p := writeConfig(t, starterConfig)
-	cfg, err := loadConfig(p)
-	if err != nil {
-		t.Fatalf("starter config invalid: %v", err)
+	texts := map[string]string{
+		"static": starterText(nil, ""),
+		"seeded": starterText(codexStarterLetters([]byte(codexCatalogFixture)), "codex debug models"),
 	}
-	if len(cfg.Tools["claude"].Profiles) != 0 {
-		t.Errorf("starter config defines active profiles: %v (examples must be commented out)", cfg.Tools["claude"].Profiles)
+	want := defaultConfig()
+	for name, text := range texts {
+		cfg, err := loadConfig(writeConfig(t, text))
+		if err != nil {
+			t.Fatalf("%s starter config invalid: %v", name, err)
+		}
+		if len(cfg.Bases) != 0 {
+			t.Errorf("%s starter config defines active bases: %v (examples must be commented out)", name, cfg.Bases)
+		}
+		if len(cfg.Tools) != len(want.Tools) {
+			t.Errorf("%s starter config adds tools: %v", name, cfg.toolNames())
+		}
+		if !reflect.DeepEqual(cfg.Efforts, want.Efforts) {
+			t.Errorf("%s starter config changed the effort ladder: %v", name, cfg.Efforts)
+		}
+		for tool, def := range want.Tools {
+			if got := cfg.Tools[tool].Models; !reflect.DeepEqual(got, def.Models) {
+				t.Errorf("%s starter config changed %s models: %+v", name, tool, got)
+			}
+			if got := cfg.Tools[tool].Profiles; !reflect.DeepEqual(got, def.Profiles) {
+				t.Errorf("%s starter config changed %s profiles: %+v", name, tool, got)
+			}
+			got := cfg.Tools[tool]
+			if got.Command != def.Command || got.Prefix != def.Prefix || got.Enabled != def.Enabled || got.DefaultModel != "" {
+				t.Errorf("%s starter config changed %s settings: %+v", name, tool, got)
+			}
+		}
 	}
-	if len(cfg.Bases) != 0 {
-		t.Errorf("starter config defines active bases: %v (examples must be commented out)", cfg.Bases)
+}
+
+func TestCodexStarterLetters(t *testing.T) {
+	got := codexStarterLetters([]byte(codexCatalogFixture))
+	want := []string{`#a = "gpt-6.3-astra"`, `#s = "gpt-6.2-sol"`, `#t = "gpt-6.1-terra"`, `#l = "gpt-6-luna"`}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("letters = %q, want %q", got, want)
 	}
-	if !reflect.DeepEqual(cfg.Tools["claude"].Models, defaultConfig().Tools["claude"].Models) {
-		t.Errorf("starter config changed default models: %+v", cfg.Tools["claude"].Models)
+	if got := codexStarterLetters([]byte("not json")); got != nil {
+		t.Errorf("bad JSON = %q, want nil", got)
+	}
+}
+
+func TestCodexStarterLettersSkipsTakenLetter(t *testing.T) {
+	catalog := strings.Replace(codexCatalogFixture, `{"models":[`,
+		`{"models":[{"slug":"gpt-6-sky","visibility":"list","priority":20},`, 1)
+	var s []string
+	for _, line := range codexStarterLetters([]byte(catalog)) {
+		if strings.HasPrefix(line, "#s ") {
+			s = append(s, line)
+		}
+	}
+	if want := []string{`#s = "gpt-6.2-sol"`}; !reflect.DeepEqual(s, want) {
+		t.Errorf("s lines = %q, want %q", s, want)
+	}
+}
+
+func TestSeedCodexLetters(t *testing.T) {
+	live := `{"models":[{"slug":"gpt-6-luna","visibility":"list","priority":1}]}`
+	hidden := `{"models":[{"slug":"gpt-6-luna","visibility":"hide","priority":1}]}`
+	bundled := `{"models":[{"slug":"gpt-6.2-sol","visibility":"list","priority":1}]}`
+	cases := []struct {
+		name       string
+		outputs    map[string]string
+		want       []string
+		wantSource string
+	}{
+		{"live first", map[string]string{"codex debug models": live, "codex debug models --bundled": bundled},
+			[]string{`#l = "gpt-6-luna"`}, "codex debug models"},
+		{"live fails", map[string]string{"codex debug models --bundled": bundled},
+			[]string{`#s = "gpt-6.2-sol"`}, "codex debug models --bundled"},
+		{"live unparseable", map[string]string{"codex debug models": "nope", "codex debug models --bundled": bundled},
+			[]string{`#s = "gpt-6.2-sol"`}, "codex debug models --bundled"},
+		{"live lists nothing", map[string]string{"codex debug models": hidden, "codex debug models --bundled": bundled},
+			[]string{`#s = "gpt-6.2-sol"`}, "codex debug models --bundled"},
+		{"both fail", nil, nil, ""},
+	}
+	for _, c := range cases {
+		var calls []string
+		got, source := seedCodexLetters(fakeRunner(c.outputs, &calls))
+		if !reflect.DeepEqual(got, c.want) || source != c.wantSource {
+			t.Errorf("%s: got %q from %q, want %q from %q", c.name, got, source, c.want, c.wantSource)
+		}
+	}
+}
+
+func TestStarterTextSeeds(t *testing.T) {
+	seeded := starterText([]string{`#s = "gpt-6.2-sol"`}, "codex debug models --bundled")
+	block := "#[tools.codex.models]\n# From codex debug models --bundled:\n#s = \"gpt-6.2-sol\"\n"
+	if !strings.Contains(seeded, block) {
+		t.Errorf("seeded starter lacks %q:\n%s", block, seeded)
+	}
+	static := starterText(nil, "")
+	for _, want := range []string{"#[tools.codex.models]", "#[tools.agy.models]", "#[tools.pi]"} {
+		if !strings.Contains(static, want) {
+			t.Errorf("static starter lacks %s", want)
+		}
+	}
+	if strings.Contains(static, "# From codex") {
+		t.Errorf("static starter claims to be seeded")
 	}
 }
 

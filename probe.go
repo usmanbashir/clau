@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,11 @@ func probe(name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	// A grandchild holding stdout open mustn't outlast the timeout.
 	cmd.WaitDelay = time.Second
-	return cmd.Output()
+	// Not Output(), which would capture stderr; a nil Stderr discards it.
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	return stdout.Bytes(), err
 }
 
 // codexModel is one entry of Codex's model catalog.
