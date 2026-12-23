@@ -340,12 +340,24 @@ func cmdCompletions(args []string) {
 	if len(args) != 1 {
 		fatal("usage: clau completions fish|zsh|bash")
 	}
-	s, err := completionScript(args[0])
+	cfg, err := loadConfig(configPath())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "clau: %v; completions use the built-in tools\n", err)
+		cfg = defaultConfig()
+	}
+	var tools []completionTool
+	for _, name := range cfg.toolNames() {
+		if t := cfg.Tools[name]; t.Enabled && onPath(t.Command) {
+			tools = append(tools, completionTool{Name: name, Prefix: t.Prefix})
+		}
+	}
+	s, err := completionScript(args[0], tools)
 	if err != nil {
 		fatal("%v", err)
 	}
 	fmt.Print(s)
 }
+
 func cmdVersion() {
 	fmt.Println("clau " + versionString())
 	fmt.Println("Copyright (C) 2026 Usman Bashir. License GPL-3.0-or-later.")

@@ -1005,3 +1005,32 @@ func TestIntegrationInitPrint(t *testing.T) {
 		t.Errorf("init --print changed the config: %q", data)
 	}
 }
+
+func TestIntegrationCompletionsReadConfig(t *testing.T) {
+	bin := buildClau(t)
+	run := func(cfg string) (string, string) {
+		t.Helper()
+		cmd, _ := shortcutCmd(t, bin, "clau", cfg, "completions", "fish")
+		// Only the fakes are installed, whatever this machine has.
+		cmd.Env = append(cmd.Env, "PATH="+fakeClaudeDir)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("completions: %v\n%s", err, stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+	out, _ := run(toolsConfig)
+	for _, want := range []string{"complete -c p ", "--tool pi"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("script lacks %q:\n%s", want, out)
+		}
+	}
+	out, errOut := run("nonsense = 1\n")
+	if !strings.Contains(errOut, "completions use the built-in tools") {
+		t.Errorf("stderr = %q, want the fallback warning", errOut)
+	}
+	if !strings.Contains(out, "--tool claude") {
+		t.Errorf("fallback script lacks claude:\n%s", out)
+	}
+}
