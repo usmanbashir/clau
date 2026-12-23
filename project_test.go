@@ -144,8 +144,8 @@ func TestLoadEffectiveConfigTrustedApplies(t *testing.T) {
 	if !st.Trusted || !st.Applied || st.Path != proj {
 		t.Errorf("status = %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "haiku" {
-		t.Errorf("project layer not applied: %+v", cfg.Profiles["rev"])
+	if cfg.Tools["claude"].Profiles["rev"].Model != "haiku" {
+		t.Errorf("project layer not applied: %+v", cfg.Tools["claude"].Profiles["rev"])
 	}
 }
 
@@ -169,8 +169,8 @@ func TestLoadEffectiveConfigUntrustedNoEnforce(t *testing.T) {
 	if st.Path != proj || st.Trusted || st.Applied || st.Changed {
 		t.Errorf("status = %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "opus" {
-		t.Errorf("untrusted layer leaked into config: %+v", cfg.Profiles["rev"])
+	if cfg.Tools["claude"].Profiles["rev"].Model != "opus" {
+		t.Errorf("untrusted layer leaked into config: %+v", cfg.Tools["claude"].Profiles["rev"])
 	}
 }
 
@@ -199,7 +199,7 @@ func TestLoadEffectiveConfigEnvSkips(t *testing.T) {
 	if st.Path != "" {
 		t.Errorf("status = %+v, want no project", st)
 	}
-	if _, ok := cfg.Profiles["rev"]; ok {
+	if _, ok := cfg.Tools["claude"].Profiles["rev"]; ok {
 		t.Error("project profile applied despite CLAU_NO_PROJECT")
 	}
 }
@@ -219,8 +219,8 @@ func TestLoadEffectiveConfigGlobalIsProjectFile(t *testing.T) {
 	if st.Path != "" {
 		t.Errorf("global file must not double-apply as project layer: %+v", st)
 	}
-	if cfg.Profiles["rev"].Model != "haiku" {
-		t.Errorf("global config lost: %+v", cfg.Profiles)
+	if cfg.Tools["claude"].Profiles["rev"].Model != "haiku" {
+		t.Errorf("global config lost: %+v", cfg.Tools["claude"].Profiles)
 	}
 }
 

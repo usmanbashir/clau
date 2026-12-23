@@ -8,7 +8,7 @@ import (
 	"os/exec"
 )
 
-func execClaude(l Launch) error {
+func execTool(l Launch) error {
 	cmd := exec.Command(l.Target, l.Args...)
 	cmd.Env = l.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

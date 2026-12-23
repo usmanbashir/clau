@@ -18,20 +18,20 @@ func writeConfig(t *testing.T, body string) string {
 
 func TestDefaultConfig(t *testing.T) {
 	cfg := defaultConfig()
-	if cfg.Claude != "claude" {
-		t.Errorf("Claude = %q, want claude", cfg.Claude)
+	if cfg.Tools["claude"].Command != "claude" {
+		t.Errorf("Claude = %q, want claude", cfg.Tools["claude"].Command)
 	}
-	if got := cfg.Models["o"]; got.Model != "opus" || !got.Efforts {
+	if got := cfg.Tools["claude"].Models["o"]; got.Model != "opus" || !got.Efforts {
 		t.Errorf("o = %+v, want opus/efforts", got)
 	}
-	if got := cfg.Models["h"]; got.Model != "haiku" || !got.Efforts {
+	if got := cfg.Tools["claude"].Models["h"]; got.Model != "haiku" || !got.Efforts {
 		t.Errorf("h = %+v, want haiku/efforts", got)
 	}
 	if cfg.Efforts["5"] != "max" || cfg.Efforts["1"] != "low" {
 		t.Errorf("ladder = %v", cfg.Efforts)
 	}
-	if len(cfg.Profiles) != 0 {
-		t.Errorf("default profiles = %v, want none", cfg.Profiles)
+	if len(cfg.Tools["claude"].Profiles) != 0 {
+		t.Errorf("default profiles = %v, want none", cfg.Tools["claude"].Profiles)
 	}
 }
 
@@ -40,8 +40,8 @@ func TestLoadConfigMissingFileGivesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Models["s"].Model != "sonnet" {
-		t.Errorf("defaults not applied: %+v", cfg.Models)
+	if cfg.Tools["claude"].Models["s"].Model != "sonnet" {
+		t.Errorf("defaults not applied: %+v", cfg.Tools["claude"].Models)
 	}
 }
 
@@ -51,14 +51,14 @@ func TestLoadConfigMergesModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Models["g"].Model != "glm-5.2" || !cfg.Models["g"].Efforts {
-		t.Errorf("g = %+v", cfg.Models["g"])
+	if cfg.Tools["claude"].Models["g"].Model != "glm-5.2" || !cfg.Tools["claude"].Models["g"].Efforts {
+		t.Errorf("g = %+v", cfg.Tools["claude"].Models["g"])
 	}
-	if cfg.Models["o"].Model != "claude-opus-4-8" {
-		t.Errorf("o not replaced: %+v", cfg.Models["o"])
+	if cfg.Tools["claude"].Models["o"].Model != "claude-opus-4-8" {
+		t.Errorf("o not replaced: %+v", cfg.Tools["claude"].Models["o"])
 	}
-	if cfg.Models["s"].Model != "sonnet" {
-		t.Errorf("s lost in merge: %+v", cfg.Models)
+	if cfg.Tools["claude"].Models["s"].Model != "sonnet" {
+		t.Errorf("s lost in merge: %+v", cfg.Tools["claude"].Models)
 	}
 }
 
@@ -68,7 +68,7 @@ func TestLoadConfigModelTableForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Models["k"]; got.Model != "kimi" || got.Efforts {
+	if got := cfg.Tools["claude"].Models["k"]; got.Model != "kimi" || got.Efforts {
 		t.Errorf("k = %+v", got)
 	}
 }
@@ -87,11 +87,11 @@ claude = "claude-alt"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Claude != "ccr" {
-		t.Errorf("Claude = %q", cfg.Claude)
+	if cfg.Tools["claude"].Command != "ccr" {
+		t.Errorf("Claude = %q", cfg.Tools["claude"].Command)
 	}
-	pr := cfg.Profiles["rev"]
-	if pr.Model != "opus" || pr.Effort != "high" || pr.Claude != "claude-alt" {
+	pr := cfg.Tools["claude"].Profiles["rev"]
+	if pr.Model != "opus" || pr.Effort != "high" || pr.Command != "claude-alt" {
 		t.Errorf("rev = %+v", pr)
 	}
 	if len(pr.Flags) != 2 || pr.Flags[0] != "--append-system-prompt" {
@@ -134,7 +134,7 @@ env = { ANTHROPIC_AUTH_TOKEN = "other", ANTHROPIC_DEFAULT_HAIKU_MODEL = "qwen3.6
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := cfg.Profiles["q27"]
+	q := cfg.Tools["claude"].Profiles["q27"]
 	if q.Model != "qwen3.6:27b" {
 		t.Errorf("model = %q", q.Model)
 	}
@@ -170,8 +170,8 @@ claude = "claude-alt"
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := cfg.Profiles["child"]
-	if c.Model != "gemma4:12b" || c.Effort != "low" || c.Claude != "claude-alt" {
+	c := cfg.Tools["claude"].Profiles["child"]
+	if c.Model != "gemma4:12b" || c.Effort != "low" || c.Command != "claude-alt" {
 		t.Errorf("child = %+v, want base scalars filled in", c)
 	}
 }
@@ -273,23 +273,23 @@ flags = ["-p"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if layered.Claude != "claude-wrapper" {
-		t.Errorf("claude = %q, want claude-wrapper", layered.Claude)
+	if layered.Tools["claude"].Command != "claude-wrapper" {
+		t.Errorf("claude = %q, want claude-wrapper", layered.Tools["claude"].Command)
 	}
-	if layered.Models["g"].Model != "glm-6.0" {
-		t.Errorf("g = %+v, want glm-6.0", layered.Models["g"])
+	if layered.Tools["claude"].Models["g"].Model != "glm-6.0" {
+		t.Errorf("g = %+v, want glm-6.0", layered.Tools["claude"].Models["g"])
 	}
-	if layered.Models["o"].Model != "opus" {
-		t.Errorf("o lost in layering: %+v", layered.Models["o"])
+	if layered.Tools["claude"].Models["o"].Model != "opus" {
+		t.Errorf("o lost in layering: %+v", layered.Tools["claude"].Models["o"])
 	}
-	rev := layered.Profiles["rev"]
+	rev := layered.Tools["claude"].Profiles["rev"]
 	if rev.Model != "haiku" || rev.Effort != "" || len(rev.Flags) != 0 {
 		t.Errorf("project rev must replace global rev wholesale, got %+v", rev)
 	}
-	if layered.Profiles["work"].Env["ANTHROPIC_BASE_URL"] != "https://gw.example" {
-		t.Errorf("global-only profile lost: %+v", layered.Profiles["work"])
+	if layered.Tools["claude"].Profiles["work"].Env["ANTHROPIC_BASE_URL"] != "https://gw.example" {
+		t.Errorf("global-only profile lost: %+v", layered.Tools["claude"].Profiles["work"])
 	}
-	if _, ok := layered.Profiles["deploy"]; !ok {
+	if _, ok := layered.Tools["claude"].Profiles["deploy"]; !ok {
 		t.Error("project-only profile missing")
 	}
 	if layered.Efforts["1"] != "minimal" || layered.Efforts["5"] != "" {
@@ -306,11 +306,11 @@ func TestApplyConfigFileDoesNotMutateBase(t *testing.T) {
 	if _, err := applyConfigFile(base, project); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := base.Models["z"]; ok {
+	if _, ok := base.Tools["claude"].Models["z"]; ok {
 		t.Error("layering leaked a model key into the base config")
 	}
-	if base.Profiles["rev"].Model != "opus" {
-		t.Errorf("layering mutated base profile: %+v", base.Profiles["rev"])
+	if base.Tools["claude"].Profiles["rev"].Model != "opus" {
+		t.Errorf("layering mutated base profile: %+v", base.Tools["claude"].Profiles["rev"])
 	}
 }
 
@@ -320,7 +320,7 @@ func TestApplyConfigFileMissingFileIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Models["o"].Model != "opus" || len(got.Profiles) != 0 {
+	if got.Tools["claude"].Models["o"].Model != "opus" || len(got.Tools["claude"].Profiles) != 0 {
 		t.Errorf("missing file must be a no-op, got %+v", got)
 	}
 }
@@ -342,8 +342,8 @@ env = { ANTHROPIC_BASE_URL = "http://ollama.lan:11434" }
 	if b.Env["ANTHROPIC_BASE_URL"] != "http://ollama.lan:11434" {
 		t.Errorf("env = %v", b.Env)
 	}
-	if len(cfg.Profiles) != 0 {
-		t.Errorf("bases must not create profiles: %v", cfg.Profiles)
+	if len(cfg.Tools["claude"].Profiles) != 0 {
+		t.Errorf("bases must not create profiles: %v", cfg.Tools["claude"].Profiles)
 	}
 }
 
@@ -393,7 +393,7 @@ model = "qwen3.6:27b"
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := layered.Profiles["q27"]
+	q := layered.Tools["claude"].Profiles["q27"]
 	if q.Env["ANTHROPIC_BASE_URL"] != "http://ollama.lan:11434" {
 		t.Errorf("project profile must flatten against the global base, got %+v", q)
 	}
@@ -423,10 +423,10 @@ model = "qwen3.6:27b"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := layered.Profiles["q27"].Env["ANTHROPIC_BASE_URL"]; got != "http://ollama.lan:11434" {
+	if got := layered.Tools["claude"].Profiles["q27"].Env["ANTHROPIC_BASE_URL"]; got != "http://ollama.lan:11434" {
 		t.Errorf("global child rerouted by a project base override (early binding broken): %q", got)
 	}
-	if got := layered.Profiles["team"].Env["ANTHROPIC_BASE_URL"]; got != "http://team-gpu-box:11434" {
+	if got := layered.Tools["claude"].Profiles["team"].Env["ANTHROPIC_BASE_URL"]; got != "http://team-gpu-box:11434" {
 		t.Errorf("project child must see the project's base: %q", got)
 	}
 }
@@ -447,10 +447,10 @@ model = "opus"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Profiles["gem"].Extends; got != "ollama" {
+	if got := cfg.Tools["claude"].Profiles["gem"].Extends; got != "ollama" {
 		t.Errorf("gem.Extends = %q, want \"ollama\"", got)
 	}
-	if got := cfg.Profiles["solo"].Extends; got != "" {
+	if got := cfg.Tools["claude"].Profiles["solo"].Extends; got != "" {
 		t.Errorf("solo.Extends = %q, want empty", got)
 	}
 	if got := cfg.Bases["ollama"].Extends; got != "" {
@@ -476,7 +476,7 @@ model = "gemma4:12b"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Profiles["gem"].Extends; got != "" {
+	if got := cfg.Tools["claude"].Profiles["gem"].Extends; got != "" {
 		t.Errorf("wholesale replace must reset Extends, got %q", got)
 	}
 	// A project profile extending a global base records it.
@@ -484,7 +484,7 @@ model = "gemma4:12b"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Profiles["p2"].Extends; got != "ollama" {
+	if got := cfg.Tools["claude"].Profiles["p2"].Extends; got != "ollama" {
 		t.Errorf("project profile extending global base: Extends = %q", got)
 	}
 }

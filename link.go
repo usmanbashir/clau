@@ -10,12 +10,9 @@ import (
 
 func linkNames(cfg Config) []string {
 	names := []string{"c"}
-	digits := make([]string, 0, len(cfg.Efforts))
-	for d := range cfg.Efforts {
-		digits = append(digits, d)
-	}
-	sort.Strings(digits)
-	for letter, spec := range cfg.Models {
+	claude := cfg.Tools["claude"]
+	digits := sortedKeys(cfg.ladder("claude"))
+	for letter, spec := range claude.Models {
 		names = append(names, "c"+letter)
 		if spec.Efforts {
 			for _, d := range digits {
@@ -23,7 +20,7 @@ func linkNames(cfg Config) []string {
 			}
 		}
 	}
-	for name := range cfg.Profiles {
+	for name := range claude.Profiles {
 		names = append(names, "c"+name)
 	}
 	sort.Strings(names)

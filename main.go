@@ -112,7 +112,7 @@ func mustLoadEffectiveConfig() Config {
 
 func launch(cfg Config, res TokenResolution, extra []string) {
 	l := buildLaunch(cfg, res, extra)
-	if err := execClaude(l); err != nil {
+	if err := execTool(l); err != nil {
 		fatal("cannot exec %q: %v (is it on PATH?)", l.Target, err)
 	}
 }
@@ -121,10 +121,10 @@ func runLauncher(args []string) {
 	cfg := mustLoadEffectiveConfig()
 	if len(args) > 0 {
 		if args[0] == "--" {
-			launch(cfg, TokenResolution{}, args[1:])
+			launch(cfg, TokenResolution{Tool: "claude"}, args[1:])
 			return
 		}
-		res, found, err := resolveToken(cfg, args[0])
+		res, found, err := resolveToken(cfg, "claude", args[0])
 		if err != nil {
 			fatal("%v", err)
 		}
@@ -133,12 +133,12 @@ func runLauncher(args []string) {
 			return
 		}
 	}
-	launch(cfg, TokenResolution{}, args)
+	launch(cfg, TokenResolution{Tool: "claude"}, args)
 }
 
 func runNamed(token string, args []string) {
 	cfg := mustLoadEffectiveConfig()
-	res, found, err := resolveToken(cfg, token)
+	res, found, err := resolveToken(cfg, "claude", token)
 	if err != nil {
 		fatal("%v", err)
 	}
@@ -153,7 +153,7 @@ func cmdRun(args []string) {
 		fatal("run requires a shortcut token; see `clau list`")
 	}
 	cfg := mustLoadEffectiveConfig()
-	res, found, err := resolveToken(cfg, args[0])
+	res, found, err := resolveToken(cfg, "claude", args[0])
 	if err != nil {
 		fatal("%v", err)
 	}

@@ -17,38 +17,41 @@ type ModelSpec struct {
 }
 
 type Profile struct {
-	Model  string
-	Effort string
-	Flags  []string
-	Env    map[string]string
-	Claude string
+	Model   string
+	Effort  string
+	Flags   []string
+	Env     map[string]string
+	Command string // binary this profile execs; "" = the tool's
 	// Extends records the [bases] name this profile was flattened
 	// against — display provenance only; resolution never reads it.
 	Extends string
 }
 
 type Config struct {
-	Claude   string
-	Models   map[string]ModelSpec
-	Efforts  map[string]string
-	Bases    map[string]Profile
-	Profiles map[string]Profile
+	Efforts map[string]string // the shared digit ladder
+	Bases   map[string]Profile
+	Tools   map[string]Tool
 }
 
 func defaultConfig() Config {
 	return Config{
-		Claude: "claude",
-		Models: map[string]ModelSpec{
-			"o": {Model: "opus", Efforts: true},
-			"s": {Model: "sonnet", Efforts: true},
-			"f": {Model: "fable", Efforts: true},
-			"h": {Model: "haiku", Efforts: true},
-		},
 		Efforts: map[string]string{
 			"1": "low", "2": "medium", "3": "high", "4": "xhigh", "5": "max",
 		},
-		Bases:    map[string]Profile{},
-		Profiles: map[string]Profile{},
+		Bases: map[string]Profile{},
+		Tools: map[string]Tool{
+			"claude": {
+				Name: "claude", Kind: kindClaude, Builtin: true,
+				Prefix: "c", Command: "claude", Enabled: true,
+				Models: map[string]ModelSpec{
+					"o": {Model: "opus", Efforts: true},
+					"s": {Model: "sonnet", Efforts: true},
+					"f": {Model: "fable", Efforts: true},
+					"h": {Model: "haiku", Efforts: true},
+				},
+				Profiles: map[string]Profile{},
+			},
+		},
 	}
 }
 
@@ -129,8 +132,8 @@ func flattenProfile(base, child Profile) Profile {
 	if out.Effort == "" {
 		out.Effort = base.Effort
 	}
-	if out.Claude == "" {
-		out.Claude = base.Claude
+	if out.Command == "" {
+		out.Command = base.Command
 	}
 	if len(base.Flags) > 0 {
 		out.Flags = append(append([]string{}, base.Flags...), child.Flags...)
@@ -161,11 +164,11 @@ func applyConfigFile(cfg Config, path string) (Config, error) {
 // applyConfigData decodes data and merges it over cfg: models per key,
 // bases and profiles per name (wholesale) — each profile's extends
 // flattened against the bases accumulated so far, then discarded — a
-// non-empty efforts table replaces the ladder, claude if set. path is
-// used only to name errors, so a caller
-// that must hash and apply the exact same bytes can read the file once
-// and pass the bytes to both. The maps of the cfg argument are never
-// mutated.
+// non-empty efforts table replaces the ladder, claude if set. The
+// top-level claude, [models] and [profiles] belong to the claude tool.
+// path is used only to name errors, so a caller that must hash and apply
+// the exact same bytes can read the file once and pass the bytes to
+// both. The maps of the cfg argument are never mutated.
 func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 	var raw rawConfig
 	md, err := toml.Decode(string(data), &raw)
@@ -176,11 +179,11 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
-	cfg.Models = cloneMap(cfg.Models)
 	cfg.Bases = cloneMap(cfg.Bases)
-	cfg.Profiles = cloneMap(cfg.Profiles)
+	cfg.Tools = cloneMap(cfg.Tools)
+	claude := cloneTool(cfg.Tools["claude"])
 	if raw.Claude != "" {
-		cfg.Claude = raw.Claude
+		claude.Command = raw.Claude
 	}
 	for key, prim := range raw.Models {
 		if !modelKeyRe.MatchString(key) {
@@ -191,7 +194,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 			if name == "" {
 				return Config{}, fmt.Errorf("%s: model %q: empty model name", path, key)
 			}
-			cfg.Models[key] = ModelSpec{Model: name, Efforts: true}
+			claude.Models[key] = ModelSpec{Model: name, Efforts: true}
 			continue
 		}
 		var rm rawModel
@@ -205,7 +208,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 		if rm.Efforts != nil {
 			spec.Efforts = *rm.Efforts
 		}
-		cfg.Models[key] = spec
+		claude.Models[key] = spec
 	}
 	if len(raw.Efforts) > 0 {
 		cfg.Efforts = map[string]string{}
@@ -225,7 +228,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 		}
 		cfg.Bases[name] = Profile{
 			Model: rb.Model, Effort: rb.Effort, Flags: rb.Flags,
-			Env: rb.Env, Claude: rb.Claude,
+			Env: rb.Env, Command: rb.Claude,
 		}
 	}
 	for name, rp := range raw.Profiles {
@@ -234,7 +237,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 		}
 		p := Profile{
 			Model: rp.Model, Effort: rp.Effort, Flags: rp.Flags,
-			Env: rp.Env, Claude: rp.Claude,
+			Env: rp.Env, Command: rp.Claude,
 		}
 		if rp.Extends != nil {
 			parent := *rp.Extends
@@ -244,7 +247,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 			base, ok := cfg.Bases[parent]
 			if !ok {
 				_, inFile := raw.Profiles[parent]
-				_, inCfg := cfg.Profiles[parent]
+				_, inCfg := claude.Profiles[parent]
 				if inFile || inCfg {
 					return Config{}, fmt.Errorf("%s: profile %q: extends %q, which is a profile; extends references [bases]", path, name, parent)
 				}
@@ -253,7 +256,7 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 			p = flattenProfile(base, p)
 			p.Extends = parent
 		}
-		cfg.Profiles[name] = p
+		claude.Profiles[name] = p
 	}
 	if undec := md.Undecoded(); len(undec) > 0 {
 		keys := make([]string, len(undec))
@@ -263,5 +266,6 @@ func applyConfigData(cfg Config, path string, data []byte) (Config, error) {
 		sort.Strings(keys)
 		return Config{}, fmt.Errorf("%s: unknown key(s): %v", path, keys)
 	}
+	cfg.Tools["claude"] = claude
 	return cfg, nil
 }

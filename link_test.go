@@ -11,8 +11,8 @@ import (
 
 func TestLinkNames(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Models["k"] = ModelSpec{Model: "kimi"}
-	cfg.Profiles["rev"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"}
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 	got := linkNames(cfg)
 	want := []string{
 		"c",
@@ -58,7 +58,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir) // nothing foreign anywhere
 	cfg := defaultConfig()
-	cfg.Profiles["rev"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
 
 	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestSyncLinksCreatesAndPrunes(t *testing.T) {
 	}
 
 	// Remove the profile: crev gets pruned.
-	delete(cfg.Profiles, "rev")
+	delete(cfg.Tools["claude"].Profiles, "rev")
 	rep, err = syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestSyncLinksSkipsForeignCollision(t *testing.T) {
 	}
 	t.Setenv("PATH", other)
 	cfg := defaultConfig()
-	cfg.Profiles["at"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Profiles["at"] = Profile{Model: "opus"}
 
 	rep, err := syncLinks(cfg, dir, clauPath, runtime.GOOS, false)
 	if err != nil {
@@ -387,7 +387,7 @@ func TestForeignInPathWindowsBareNameNeedsExecExtension(t *testing.T) {
 func TestLinkNamesSkipBases(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Bases = map[string]Profile{"ollama": {Flags: []string{"--bare"}}}
-	cfg.Profiles = map[string]Profile{"q27": {Model: "qwen3.6:27b"}}
+	cfg.Tools["claude"].Profiles["q27"] = Profile{Model: "qwen3.6:27b"}
 	var sawProfile bool
 	for _, n := range linkNames(cfg) {
 		if n == "collama" {

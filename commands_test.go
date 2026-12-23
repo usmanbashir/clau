@@ -12,9 +12,9 @@ import (
 
 func TestTokensOf(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Models["k"] = ModelSpec{Model: "kimi"} // efforts=false: no k1..k5
-	cfg.Profiles["rev"] = Profile{Model: "opus"}
-	got := strings.Join(tokensOf(cfg), " ")
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"} // efforts=false: no k1..k5
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
+	got := strings.Join(tokensOf(cfg, "claude"), " ")
 	want := "f f1 f2 f3 f4 f5 h h1 h2 h3 h4 h5 k o o1 o2 o3 o4 o5 rev s s1 s2 s3 s4 s5"
 	if got != want {
 		t.Errorf("tokens = %q\nwant     %q", got, want)
@@ -23,9 +23,9 @@ func TestTokensOf(t *testing.T) {
 
 func TestTokensOfDedupesShadowingProfile(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["o5"] = Profile{Model: "shadow"}
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "shadow"}
 	count := 0
-	for _, tok := range tokensOf(cfg) {
+	for _, tok := range tokensOf(cfg, "claude") {
 		if tok == "o5" {
 			count++
 		}
@@ -37,8 +37,8 @@ func TestTokensOfDedupesShadowingProfile(t *testing.T) {
 
 func TestDoctorShadowWarningsSorted(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["s3"] = Profile{Model: "x"}
-	cfg.Profiles["o5"] = Profile{Model: "y"}
+	cfg.Tools["claude"].Profiles["s3"] = Profile{Model: "x"}
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "y"}
 	var shadows []string
 	for _, f := range doctorFindings(cfg, nil, t.TempDir(), "/nonexistent/clau", runtime.GOOS) {
 		if f.Level == "warn" && strings.Contains(f.Msg, "shadows grammar token") {
@@ -52,8 +52,8 @@ func TestDoctorShadowWarningsSorted(t *testing.T) {
 
 func TestDoctorFindings(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Claude = "definitely-not-a-real-binary-xyz"
-	cfg.Profiles["o5"] = Profile{Model: "shadow"}
+	setToolCommand(cfg, "claude", "definitely-not-a-real-binary-xyz")
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "shadow"}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	fs := doctorFindings(cfg, nil, dir, "/nonexistent/clau", "linux")
@@ -114,22 +114,22 @@ func TestStarterConfigIsValidAndInert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("starter config invalid: %v", err)
 	}
-	if len(cfg.Profiles) != 0 {
-		t.Errorf("starter config defines active profiles: %v (examples must be commented out)", cfg.Profiles)
+	if len(cfg.Tools["claude"].Profiles) != 0 {
+		t.Errorf("starter config defines active profiles: %v (examples must be commented out)", cfg.Tools["claude"].Profiles)
 	}
 	if len(cfg.Bases) != 0 {
 		t.Errorf("starter config defines active bases: %v (examples must be commented out)", cfg.Bases)
 	}
-	if !reflect.DeepEqual(cfg.Models, defaultConfig().Models) {
-		t.Errorf("starter config changed default models: %+v", cfg.Models)
+	if !reflect.DeepEqual(cfg.Tools["claude"].Models, defaultConfig().Tools["claude"].Models) {
+		t.Errorf("starter config changed default models: %+v", cfg.Tools["claude"].Models)
 	}
 }
 
 func TestTokenSource(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["rev"] = Profile{Model: "opus"}
-	cfg.Profiles["v2"] = Profile{Model: "opus"}   // global profile ending in a digit
-	cfg.Profiles["g3"] = Profile{Model: "sonnet"} // global profile shaped like a project letter's grammar
+	cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Profiles["v2"] = Profile{Model: "opus"}   // global profile ending in a digit
+	cfg.Tools["claude"].Profiles["g3"] = Profile{Model: "sonnet"} // global profile shaped like a project letter's grammar
 	vc := viewContext{cfg: cfg,
 		projModels:   map[string]bool{"g": true},
 		projProfiles: map[string]bool{"rev": true},
@@ -308,7 +308,7 @@ func TestFamilyStates(t *testing.T) {
 	clauPath := "/nonexistent/clau"
 	vc := viewContext{cfg: cfg, dir: dir, clauPath: clauPath, goos: "linux",
 		globalTokens: map[string]bool{}}
-	for _, tok := range tokensOf(cfg) {
+	for _, tok := range tokensOf(cfg, "claude") {
 		vc.globalTokens[tok] = true
 	}
 
@@ -330,7 +330,7 @@ func TestFamilyStates(t *testing.T) {
 	}
 
 	// A letter without effort digits is a family of one.
-	cfg.Models["k"] = ModelSpec{Model: "kimi"}
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"}
 	vc.globalTokens["k"] = true
 	linkable, linked = familyStates("k", vc)
 	if !linkable || linked {
@@ -377,8 +377,8 @@ func TestFamilyStates(t *testing.T) {
 // the name shadows a ladder digit (o5) or sits outside the ladder (o7).
 func TestFamilyStatesSkipsProfiles(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["o5"] = Profile{Model: "opus"}
-	cfg.Profiles["o7"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "opus"}
+	cfg.Tools["claude"].Profiles["o7"] = Profile{Model: "opus"}
 	vc := plainListVC(t, cfg)
 	for _, tok := range []string{"o", "o1", "o2", "o3", "o4"} {
 		if err := os.Symlink(vc.clauPath, filepath.Join(vc.dir, "c"+tok)); err != nil {
@@ -405,7 +405,7 @@ func plainListVC(t *testing.T, cfg Config) viewContext {
 	t.Helper()
 	vc := viewContext{cfg: cfg, dir: t.TempDir(), clauPath: "/nonexistent/clau",
 		goos: "linux", globalTokens: map[string]bool{}, globalPath: "/g/config.toml"}
-	for _, tok := range tokensOf(cfg) {
+	for _, tok := range tokensOf(cfg, "claude") {
 		vc.globalTokens[tok] = true
 	}
 	return vc
@@ -451,10 +451,10 @@ func TestRenderSectionAlignment(t *testing.T) {
 
 func TestListViewSectionsAndOrder(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
 	cfg.Bases["ollama"] = Profile{Flags: []string{"--bare"}}
-	cfg.Profiles["gem"] = Profile{Model: "gemma4:12b", Extends: "ollama"}
-	cfg.Profiles["work"] = Profile{Env: map[string]string{"A": "1"}}
+	cfg.Tools["claude"].Profiles["gem"] = Profile{Model: "gemma4:12b", Extends: "ollama"}
+	cfg.Tools["claude"].Profiles["work"] = Profile{Env: map[string]string{"A": "1"}}
 	lines := listView(plainListVC(t, cfg))
 
 	models := lineIndex(lines, "MODELS")
@@ -487,7 +487,7 @@ func TestListViewSectionsAndOrder(t *testing.T) {
 
 func TestListViewProjectHeaderAndBadges(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["gma"] = Profile{Model: "gemma4:12b"}
+	cfg.Tools["claude"].Profiles["gma"] = Profile{Model: "gemma4:12b"}
 	vc := plainListVC(t, cfg)
 	delete(vc.globalTokens, "gma") // project-only profile
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
@@ -517,7 +517,7 @@ func TestListViewUntrustedHeader(t *testing.T) {
 
 func TestFooterLine(t *testing.T) {
 	cfg := defaultConfig()
-	cfg.Profiles["gma"] = Profile{Model: "g"}
+	cfg.Tools["claude"].Profiles["gma"] = Profile{Model: "g"}
 	vc := plainListVC(t, cfg)
 	delete(vc.globalTokens, "gma")
 
@@ -589,9 +589,9 @@ func TestMaskedEnvName(t *testing.T) {
 func showVC(t *testing.T) viewContext {
 	t.Helper()
 	cfg := defaultConfig()
-	cfg.Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
 	cfg.Bases["ollama"] = Profile{Flags: []string{"--bare"}}
-	cfg.Profiles["gem"] = Profile{
+	cfg.Tools["claude"].Profiles["gem"] = Profile{
 		Model: "gemma4:12b", Extends: "ollama",
 		Flags: []string{"--bare", "--strict-mcp-config"},
 		Env: map[string]string{
@@ -647,7 +647,7 @@ func TestShowViewKinds(t *testing.T) {
 
 func TestShowViewPlainProfileKind(t *testing.T) {
 	vc := showVC(t)
-	vc.cfg.Profiles["rev"] = Profile{Model: "opus", Effort: "high"}
+	vc.cfg.Tools["claude"].Profiles["rev"] = Profile{Model: "opus", Effort: "high"}
 	lines, err := showView(vc, "rev")
 	if err != nil {
 		t.Fatal(err)
@@ -733,7 +733,7 @@ func TestShowViewProjectLadderSource(t *testing.T) {
 	if out := strings.Join(lines, "\n"); !strings.Contains(out, "source    global (") {
 		t.Errorf("bare global letter must stay global-sourced:\n%s", out)
 	}
-	vc.cfg.Profiles["v2"] = Profile{Model: "opus"}
+	vc.cfg.Tools["claude"].Profiles["v2"] = Profile{Model: "opus"}
 	lines, err = showView(vc, "v2")
 	if err != nil {
 		t.Fatal(err)

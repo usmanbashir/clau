@@ -8,16 +8,16 @@ import (
 
 func testConfig() Config {
 	cfg := defaultConfig()
-	cfg.Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
-	cfg.Profiles["rev"] = Profile{
+	cfg.Tools["claude"].Models["k"] = ModelSpec{Model: "kimi"} // opted out of effort digits
+	cfg.Tools["claude"].Profiles["rev"] = Profile{
 		Model: "opus", Effort: "high",
 		Flags: []string{"--append-system-prompt", "Review code."},
 	}
-	cfg.Profiles["work"] = Profile{
-		Env:    map[string]string{"ANTHROPIC_BASE_URL": "https://x"},
-		Claude: "claude-alt",
+	cfg.Tools["claude"].Profiles["work"] = Profile{
+		Env:     map[string]string{"ANTHROPIC_BASE_URL": "https://x"},
+		Command: "claude-alt",
 	}
-	cfg.Profiles["o5"] = Profile{Model: "shadow"} // profile shadows grammar
+	cfg.Tools["claude"].Profiles["o5"] = Profile{Model: "shadow"} // profile shadows grammar
 	return cfg
 }
 
@@ -47,7 +47,7 @@ func TestResolveToken(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.token, func(t *testing.T) {
-			res, found, err := resolveToken(cfg, c.token)
+			res, found, err := resolveToken(cfg, "claude", c.token)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("err = %v, want %q", err, c.wantErr)
@@ -60,36 +60,36 @@ func TestResolveToken(t *testing.T) {
 			if found != c.wantFound {
 				t.Fatalf("found = %v, want %v", found, c.wantFound)
 			}
-			if found && !reflect.DeepEqual(res.Flags, c.wantFlags) {
-				t.Errorf("flags = %v, want %v", res.Flags, c.wantFlags)
+			if found && !reflect.DeepEqual(argvOf(cfg, res), c.wantFlags) {
+				t.Errorf("flags = %v, want %v", argvOf(cfg, res), c.wantFlags)
 			}
 		})
 	}
 }
 
 func TestResolveTokenProfileCarriesEnvAndClaude(t *testing.T) {
-	res, found, err := resolveToken(testConfig(), "work")
+	res, found, err := resolveToken(testConfig(), "claude", "work")
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
-	if res.Env["ANTHROPIC_BASE_URL"] != "https://x" || res.Claude != "claude-alt" {
+	if res.Env["ANTHROPIC_BASE_URL"] != "https://x" || res.Command != "claude-alt" {
 		t.Errorf("res = %+v", res)
 	}
-	if len(res.Flags) != 0 {
-		t.Errorf("flags = %v, want none", res.Flags)
+	if args := argvOf(testConfig(), res); len(args) != 0 {
+		t.Errorf("flags = %v, want none", args)
 	}
 }
 
 func TestResolveTokenCustomLadder(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Efforts = map[string]string{"7": "turbo"}
-	res, found, err := resolveToken(cfg, "o7")
+	res, found, err := resolveToken(cfg, "claude", "o7")
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
 	want := []string{"--model", "opus", "--effort", "turbo"}
-	if !reflect.DeepEqual(res.Flags, want) {
-		t.Errorf("flags = %v, want %v", res.Flags, want)
+	if !reflect.DeepEqual(argvOf(cfg, res), want) {
+		t.Errorf("flags = %v, want %v", argvOf(cfg, res), want)
 	}
 }
 
@@ -122,7 +122,7 @@ func TestOverlayEnvNilOverlayReturnsBase(t *testing.T) {
 
 func TestBuildLaunch(t *testing.T) {
 	cfg := testConfig()
-	res, _, _ := resolveToken(cfg, "s3")
+	res, _, _ := resolveToken(cfg, "claude", "s3")
 	l := buildLaunch(cfg, res, []string{"hello", "-c"})
 	if l.Target != "claude" {
 		t.Errorf("target = %q", l.Target)
@@ -135,11 +135,11 @@ func TestBuildLaunch(t *testing.T) {
 
 func TestBuildLaunchTargetPrecedence(t *testing.T) {
 	cfg := testConfig()
-	cfg.Claude = "ccr"
-	if l := buildLaunch(cfg, TokenResolution{}, nil); l.Target != "ccr" {
+	setToolCommand(cfg, "claude", "ccr")
+	if l := buildLaunch(cfg, TokenResolution{Tool: "claude"}, nil); l.Target != "ccr" {
 		t.Errorf("global target = %q, want ccr", l.Target)
 	}
-	res, _, _ := resolveToken(cfg, "work")
+	res, _, _ := resolveToken(cfg, "claude", "work")
 	if l := buildLaunch(cfg, res, nil); l.Target != "claude-alt" {
 		t.Errorf("profile target = %q, want claude-alt", l.Target)
 	}
@@ -147,7 +147,7 @@ func TestBuildLaunchTargetPrecedence(t *testing.T) {
 
 func TestBuildLaunchAppliesProfileEnv(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", "old")
-	res, _, _ := resolveToken(testConfig(), "work")
+	res, _, _ := resolveToken(testConfig(), "claude", "work")
 	l := buildLaunch(testConfig(), res, nil)
 	found := false
 	for _, kv := range l.Env {

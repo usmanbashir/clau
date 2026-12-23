@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func execClaude(l Launch) error {
+func execTool(l Launch) error {
 	path, err := exec.LookPath(l.Target)
 	if err != nil {
 		return err

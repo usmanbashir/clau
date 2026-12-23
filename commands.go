@@ -51,10 +51,11 @@ func effortsLegend(efforts map[string]string) string {
 		digitSpan(digits), efforts[digits[0]], efforts[digits[len(digits)-1]])
 }
 
-func tokensOf(cfg Config) []string {
+func tokensOf(cfg Config, tool string) []string {
 	var tokens []string
-	digits := sortedKeys(cfg.Efforts)
-	for letter, spec := range cfg.Models {
+	t := cfg.Tools[tool]
+	digits := sortedKeys(cfg.ladder(tool))
+	for letter, spec := range t.Models {
 		tokens = append(tokens, letter)
 		if spec.Efforts {
 			for _, d := range digits {
@@ -66,7 +67,7 @@ func tokensOf(cfg Config) []string {
 	for _, tok := range tokens {
 		seen[tok] = true
 	}
-	for name := range cfg.Profiles {
+	for name := range t.Profiles {
 		if !seen[name] { // a profile shadowing a grammar token is one shortcut, not two
 			tokens = append(tokens, name)
 		}
@@ -107,7 +108,7 @@ func (vc viewContext) tokenSource(token string) string {
 	if vc.projProfiles[token] {
 		return "project"
 	}
-	if _, ok := vc.cfg.Profiles[token]; ok {
+	if _, ok := vc.cfg.Tools["claude"].Profiles[token]; ok {
 		return "global"
 	}
 	letters := token
@@ -176,7 +177,7 @@ func familyStates(letter string, vc viewContext) (linkable, linked bool) {
 	toks := []string{letter}
 	for d := '1'; d <= '9'; d++ {
 		t := letter + string(d)
-		if _, isProfile := vc.cfg.Profiles[t]; isProfile {
+		if _, isProfile := vc.cfg.Tools["claude"].Profiles[t]; isProfile {
 			continue
 		}
 		if vc.globalTokens[t] {
@@ -231,7 +232,7 @@ func footerLine(vc viewContext) string {
 			linked++
 		}
 	}
-	for _, t := range tokensOf(vc.cfg) {
+	for _, t := range tokensOf(vc.cfg, "claude") {
 		if !vc.globalTokens[t] {
 			projectOnly++
 		}
@@ -266,9 +267,10 @@ func listView(vc viewContext) []string {
 		out = append(out, "project: "+vc.st.Path+" "+state, "")
 	}
 
+	claude := vc.cfg.Tools["claude"]
 	var mrows []listRowV
-	for _, letter := range sortedKeys(vc.cfg.Models) {
-		spec := vc.cfg.Models[letter]
+	for _, letter := range sortedKeys(claude.Models) {
+		spec := claude.Models[letter]
 		linkable, linked := familyStates(letter, vc)
 		note := ""
 		if !spec.Efforts {
@@ -279,15 +281,15 @@ func listView(vc viewContext) []string {
 		mrows = append(mrows, listRowV{token: letter, cell: spec.Model, badges: badges})
 	}
 	header := pal.bold + "MODELS" + pal.reset + "    " +
-		pal.dim + effortsLegend(vc.cfg.Efforts) + pal.reset
+		pal.dim + effortsLegend(vc.cfg.ladder("claude")) + pal.reset
 	out = append(out, renderSection(header, mrows, pal)...)
 
 	groups := map[string][]string{}
-	for name, p := range vc.cfg.Profiles {
+	for name, p := range claude.Profiles {
 		groups[p.Extends] = append(groups[p.Extends], name)
 	}
 	profileRow := func(name string) listRowV {
-		p := vc.cfg.Profiles[name]
+		p := claude.Profiles[name]
 		return listRowV{
 			token: name,
 			cell:  profileCell(p, pal),
@@ -338,7 +340,7 @@ func maskedEnvName(name string) bool {
 // uniquePrefixMatch returns the single token arg prefixes, or "".
 func uniquePrefixMatch(cfg Config, arg string) string {
 	match := ""
-	for _, t := range tokensOf(cfg) {
+	for _, t := range tokensOf(cfg, "claude") {
 		if strings.HasPrefix(t, arg) {
 			if match != "" {
 				return ""
@@ -352,23 +354,24 @@ func uniquePrefixMatch(cfg Config, arg string) string {
 // kindLine explains what shape of shortcut a resolvable token is.
 func kindLine(vc viewContext, token string) string {
 	cfg := vc.cfg
-	if p, ok := cfg.Profiles[token]; ok {
+	claude := cfg.Tools["claude"]
+	if p, ok := claude.Profiles[token]; ok {
 		if p.Extends != "" {
 			return "profile " + vc.pal.dim + "· extends base: " + p.Extends + vc.pal.reset
 		}
 		return "profile"
 	}
-	if spec, ok := cfg.Models[token]; ok {
+	if spec, ok := claude.Models[token]; ok {
 		if !spec.Efforts {
 			return fmt.Sprintf("model letter: %s · no effort digits", spec.Model)
 		}
 		return fmt.Sprintf("model letter: %s · effort digits %s",
-			spec.Model, digitSpan(sortedKeys(cfg.Efforts)))
+			spec.Model, digitSpan(sortedKeys(cfg.ladder("claude"))))
 	}
 	d := string(token[len(token)-1])
 	letter := token[:len(token)-1]
 	return fmt.Sprintf("grammar: %s (%s) + %s (effort %s)",
-		letter, cfg.Models[letter].Model, d, cfg.Efforts[d])
+		letter, claude.Models[letter].Model, d, cfg.ladder("claude")[d])
 }
 
 // showView renders everything about one token. The error message is
@@ -376,9 +379,9 @@ func kindLine(vc viewContext, token string) string {
 func showView(vc viewContext, arg string) ([]string, error) {
 	pal := vc.pal
 	token := arg
-	res, found, err := resolveToken(vc.cfg, token)
+	res, found, err := resolveToken(vc.cfg, "claude", token)
 	if !found && err == nil && len(arg) > 1 && strings.HasPrefix(arg, "c") {
-		if r2, f2, e2 := resolveToken(vc.cfg, arg[1:]); f2 {
+		if r2, f2, e2 := resolveToken(vc.cfg, "claude", arg[1:]); f2 {
 			token, res, found, err = arg[1:], r2, f2, e2
 		}
 	}
@@ -416,11 +419,8 @@ func showView(vc viewContext, arg string) ([]string, error) {
 		out = append(out, row("linked", "no "+pal.dim+"— project shortcuts launch as c "+token+pal.reset))
 	}
 
-	target := vc.cfg.Claude
-	if res.Claude != "" {
-		target = res.Claude
-	}
-	out = append(out, row("launches", strings.Join(append([]string{target}, res.Flags...), " ")))
+	target, args := launchArgv(vc.cfg, res, nil)
+	out = append(out, row("launches", strings.Join(append([]string{target}, args...), " ")))
 
 	for i, k := range sortedKeys(res.Env) {
 		v := res.Env[k]
@@ -450,7 +450,7 @@ func cmdList(args []string) {
 		fatal("%v", err)
 	}
 	if *tokens {
-		for _, t := range tokensOf(cfg) {
+		for _, t := range tokensOf(cfg, "claude") {
 			fmt.Println(t)
 		}
 		return
@@ -509,7 +509,7 @@ func newViewContext(cfg Config, st ProjectStatus, dir string) viewContext {
 		vc.projModels, vc.projProfiles, vc.projEfforts, _ = projectDeclarations(st.Path)
 	}
 	vc.globalTokens = map[string]bool{}
-	for _, t := range tokensOf(globalCfg) {
+	for _, t := range tokensOf(globalCfg, "claude") {
 		vc.globalTokens[t] = true
 	}
 	return vc
@@ -620,23 +620,22 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 	}
 	var fs []finding
 	fs = append(fs, finding{"ok", fmt.Sprintf("config: %s", configPath())})
-	if _, err := exec.LookPath(cfg.Claude); err != nil {
-		fs = append(fs, finding{"fail", fmt.Sprintf("exec target %q not found on PATH", cfg.Claude)})
+	claude := cfg.Tools["claude"]
+	if _, err := exec.LookPath(claude.Command); err != nil {
+		fs = append(fs, finding{"fail", fmt.Sprintf("exec target %q not found on PATH", claude.Command)})
 	} else {
-		fs = append(fs, finding{"ok", fmt.Sprintf("exec target %q found", cfg.Claude)})
+		fs = append(fs, finding{"ok", fmt.Sprintf("exec target %q found", claude.Command)})
 	}
 	if !dirOnPath(dir) {
 		fs = append(fs, finding{"warn", fmt.Sprintf("link dir %s is not on PATH", dir)})
 	} else {
 		fs = append(fs, finding{"ok", fmt.Sprintf("link dir %s is on PATH", dir)})
 	}
-	profiles := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		profiles = append(profiles, name)
-	}
-	sort.Strings(profiles)
-	for _, name := range profiles {
-		if _, found, _ := resolveToken(Config{Models: cfg.Models, Efforts: cfg.Efforts}, name); found {
+	bare := claude
+	bare.Profiles = nil
+	grammar := Config{Efforts: cfg.Efforts, Tools: map[string]Tool{"claude": bare}}
+	for _, name := range sortedKeys(claude.Profiles) {
+		if _, found, _ := resolveToken(grammar, "claude", name); found {
 			fs = append(fs, finding{"warn", fmt.Sprintf("profile %q shadows grammar token %q", name, name)})
 		}
 	}
@@ -654,7 +653,7 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 			if token == "" {
 				continue
 			}
-			if _, found, err := resolveToken(cfg, token); !found || err != nil {
+			if _, found, err := resolveToken(cfg, "claude", token); !found || err != nil {
 				fs = append(fs, finding{"warn", fmt.Sprintf("stale link %s (token %q no longer resolves); run `clau link`", e.Name(), token)})
 			}
 		}
