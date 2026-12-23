@@ -71,30 +71,46 @@ func modelFindings(cfg Config, run runner, installed func(string) bool) []findin
 	return fs
 }
 
-// codexCatalog reads Codex's catalog, falling back to the one built into
-// the binary, which needs no network.
-func codexCatalog(command string, run runner) (models []codexModel, err error) {
+// tryCodexCatalogs asks command for Codex's catalog: the account's list
+// first, then the one built into the binary, which needs no network. It
+// hands each answer to use and stops at the first use accepts (nil),
+// returning the args that printed it; else the last error.
+func tryCodexCatalogs(command string, run runner, use func(out []byte) error) ([]string, error) {
+	var err error
 	for _, args := range [][]string{{"debug", "models"}, {"debug", "models", "--bundled"}} {
 		var out []byte
 		if out, err = run(command, args...); err != nil {
 			continue
 		}
-		if models, err = parseCodexCatalog(out); err == nil {
-			return models, nil
+		if err = use(out); err == nil {
+			return args, nil
 		}
 	}
 	return nil, err
+}
+
+// codexCatalog reads Codex's catalog, in tryCodexCatalogs' order.
+func codexCatalog(command string, run runner) ([]codexModel, error) {
+	var models []codexModel
+	_, err := tryCodexCatalogs(command, run, func(out []byte) (err error) {
+		models, err = parseCodexCatalog(out)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
 }
 
 // letterEffort is a <letter><digit> token and the level its digit asks for.
 type letterEffort struct{ token, level string }
 
 // letterEfforts lists the grammar tokens of tool's letter that ask for an
-// effort. A profile of the same name wins over the grammar, so its token
-// is left out.
+// effort; letter "" lists the digit-only tokens. A profile of the same
+// name wins over the grammar, so its token is left out.
 func letterEfforts(cfg Config, tool, letter string) []letterEffort {
 	t := cfg.Tools[tool]
-	if !t.takesEffort() || !t.Models[letter].Efforts {
+	if !t.takesEffort() || (letter != "" && !t.Models[letter].Efforts) {
 		return nil
 	}
 	ladder := cfg.ladder(tool)
@@ -121,13 +137,9 @@ func codexFindings(cfg Config, run runner) []finding {
 		}
 	}
 	var fs []finding
-	for _, letter := range sortedKeys(t.Models) {
-		model := t.Models[letter].Model
-		supported, listed := levels[model]
-		if !listed {
-			fs = append(fs, finding{"warn", fmt.Sprintf("codex: letter %s (%s) isn't in codex's model list", letter, model)})
-			continue
-		}
+	// unlistedEfforts warns for each of letter's tokens asking model for an
+	// effort it doesn't list.
+	unlistedEfforts := func(letter, model string, supported []string) {
 		for _, e := range letterEfforts(cfg, "codex", letter) {
 			if !slices.Contains(supported, e.level) {
 				fs = append(fs, finding{"warn", fmt.Sprintf(
@@ -136,8 +148,21 @@ func codexFindings(cfg Config, run runner) []finding {
 			}
 		}
 	}
-	if _, listed := levels[t.DefaultModel]; t.DefaultModel != "" && !listed {
-		fs = append(fs, finding{"warn", fmt.Sprintf("codex: default_model %s isn't in codex's model list", t.DefaultModel)})
+	for _, letter := range sortedKeys(t.Models) {
+		model := t.Models[letter].Model
+		supported, listed := levels[model]
+		if !listed {
+			fs = append(fs, finding{"warn", fmt.Sprintf("codex: letter %s (%s) isn't in codex's model list", letter, model)})
+			continue
+		}
+		unlistedEfforts(letter, model, supported)
+	}
+	if t.DefaultModel != "" {
+		if supported, listed := levels[t.DefaultModel]; !listed {
+			fs = append(fs, finding{"warn", fmt.Sprintf("codex: default_model %s isn't in codex's model list", t.DefaultModel)})
+		} else {
+			unlistedEfforts("", t.DefaultModel, supported) // the digit-only commands
+		}
 	}
 	if len(fs) == 0 {
 		fs = []finding{{"ok", "codex: model letters match codex's model list"}}
@@ -151,7 +176,8 @@ var agyLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "m
 func agyFindings(cfg Config, run runner) []finding {
 	t := cfg.Tools["agy"]
 	out, err := run(t.Command, "models")
-	if err != nil {
+	// An empty list vouches for no letter, so it counts as a failed run.
+	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return []finding{{"note", "agy: model check skipped; `agy models` failed (it needs sign-in, and can fail outside an SSH or tmux session even when agy is signed in)"}}
 	}
 	// One "<slug>\t<display name>" per line, the slug usually ending in

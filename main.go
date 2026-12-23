@@ -345,9 +345,17 @@ func cmdCompletions(args []string) {
 		fmt.Fprintf(os.Stderr, "clau: %v; completions use the built-in tools\n", err)
 		cfg = defaultConfig()
 	}
+	// An rc file often generates the script before the tool's PATH entry
+	// is set, so a bare prefix clau has linked counts as installed.
+	clauPath, _ := clauExecutable()
+	linkDir := defaultLinkDir()
 	var tools []completionTool
 	for _, name := range cfg.toolNames() {
-		if t := cfg.Tools[name]; t.Enabled && onPath(t.Command) {
+		t := cfg.Tools[name]
+		if !t.Enabled {
+			continue
+		}
+		if onPath(t.Command) || isOwned(filepath.Join(linkDir, linkFileName(t.Prefix, runtime.GOOS)), clauPath) {
 			tools = append(tools, completionTool{Name: name, Prefix: t.Prefix})
 		}
 	}

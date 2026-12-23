@@ -259,6 +259,36 @@ func TestDoctorCollisionsOnlyForInstalledTools(t *testing.T) {
 	}
 }
 
+// A profile with its own binary that isn't on PATH gets no command from
+// `clau link`, so doctor says why. A disabled tool's profiles can't
+// launch, so they get none.
+func TestDoctorProfileCommandMissing(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	cfg := defaultConfig()
+	cfg.Tools["claude"].Profiles["fork"] = Profile{Command: "claude-fork-not-here"}
+	cfg.Tools["claude"].Profiles["here"] = Profile{Command: self}
+	cfg.Tools["claude"].Profiles["plain"] = Profile{Model: "opus"}
+	cfg.Tools["codex"].Profiles["gone"] = Profile{Command: "codex-gone"}
+	codex := cfg.Tools["codex"]
+	codex.Enabled = false
+	cfg.Tools["codex"] = codex
+	var got []string
+	for _, f := range doctorFindings(cfg, nil, dir, "/nonexistent/clau", runtime.GOOS) {
+		if strings.Contains(f.Msg, " profile ") {
+			got = append(got, f.Level+" "+f.Msg)
+		}
+	}
+	want := []string{`warn claude profile "fork": command "claude-fork-not-here" not found on PATH`}
+	if !slices.Equal(got, want) {
+		t.Errorf("profile findings = %q, want %q", got, want)
+	}
+}
+
 func TestDoctorConfigError(t *testing.T) {
 	fs := doctorFindings(Config{}, errors.New("boom at line 3"), t.TempDir(), "/x/clau", "linux")
 	if len(fs) != 1 || fs[0].Level != "fail" || !strings.Contains(fs[0].Msg, "boom") {
@@ -737,7 +767,7 @@ func plainListVC(t *testing.T, cfg Config) viewContext {
 	t.Helper()
 	vc := viewContext{cfg: cfg, dir: t.TempDir(), clauPath: "/nonexistent/clau",
 		goos: "linux", globalCmds: map[string]bool{}, globalPath: "/g/config.toml",
-		toolInstalled: map[string]bool{"claude": true}}
+		installed: map[string]bool{"claude": true}}
 	for _, tok := range tokensOf(cfg, "claude") {
 		vc.globalCmds["c"+tok] = true
 	}
@@ -883,6 +913,24 @@ func TestFooterLine(t *testing.T) {
 	}
 }
 
+// The commands `clau link` makes are the entries whose own binary is on
+// PATH, a profile's checked apart from its tool's, as syncLinks does.
+func TestTokenCommandsChecksEachCommand(t *testing.T) {
+	cfg := onlyClaude(defaultConfig())
+	cfg.Tools["claude"].Profiles["fork"] = Profile{Command: "claude-fork-not-here"}
+	cfg.Tools["claude"].Profiles["alt"] = Profile{Command: "claude-alt"}
+	got := tokenCommands(cfg, onPathOnly("claude", "claude-alt"))
+	if got["cfork"] || !got["calt"] || !got["co5"] || got["c"] {
+		t.Errorf("claude installed: cfork=%v calt=%v co5=%v c=%v, want false true true false",
+			got["cfork"], got["calt"], got["co5"], got["c"])
+	}
+	got = tokenCommands(cfg, onPathOnly("claude-fork-not-here"))
+	if !got["cfork"] || got["calt"] || got["co5"] {
+		t.Errorf("only fork's binary installed: cfork=%v calt=%v co5=%v, want true false false",
+			got["cfork"], got["calt"], got["co5"])
+	}
+}
+
 func TestListViewColorSmoke(t *testing.T) {
 	vc := plainListVC(t, defaultConfig())
 	vc.pal = newPalette(true)
@@ -913,7 +961,7 @@ func toolsListVC(t *testing.T) viewContext {
 		ModelFlag: []string{"--model"},
 	}
 	vc := plainListVC(t, cfg)
-	vc.toolInstalled = map[string]bool{"claude": true, "codex": true, "pi": true}
+	vc.installed = map[string]bool{"claude": true, "codex": true, "pi": true}
 	for _, tok := range tokensOf(cfg, "codex") {
 		vc.globalCmds["x"+tok] = true
 	}
@@ -1000,7 +1048,7 @@ func TestListViewDigitRow(t *testing.T) {
 		Profiles:  map[string]Profile{},
 		ModelFlag: []string{"--model"}}
 	vc = plainListVC(t, cfg)
-	vc.toolInstalled["agy"] = true
+	vc.installed["agy"] = true
 	lines = listView(vc)
 	agy := lines[lineIndex(lines, "agy · prefix a"):]
 	if agy[1] != "MODELS    letter alone = model" || !strings.HasPrefix(agy[2], "  n  gemini-4-neon") {
@@ -1010,7 +1058,7 @@ func TestListViewDigitRow(t *testing.T) {
 
 func TestListViewUninstalledTool(t *testing.T) {
 	vc := plainListVC(t, defaultConfig())
-	vc.toolInstalled = map[string]bool{}
+	vc.installed = map[string]bool{}
 	lines := listView(vc)
 	if lines[0] != "claude · prefix c · not installed (claude not on PATH)" {
 		t.Errorf("first line = %q", lines[0])
@@ -1029,7 +1077,7 @@ func TestListViewProjectOnlyTool(t *testing.T) {
 	vc := plainListVC(t, cfg)
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
 	vc.projTools = map[string]bool{"kiro": true}
-	vc.toolInstalled["kiro"] = true
+	vc.installed["kiro"] = true
 	lines := listView(vc)
 	if l := lineWith(t, lines, "kiro · prefix k"); l != "kiro · prefix k · project" {
 		t.Errorf("heading = %q", l)
@@ -1311,7 +1359,7 @@ func TestShowViewOtherTools(t *testing.T) {
 		t.Errorf("o5 names nothing else, got notes %q", notes)
 	}
 
-	vc.toolInstalled["codex"] = false
+	vc.installed["codex"] = false
 	if out := showOut(t, vc, "xs4"); !strings.Contains(out, "linked    no — codex not on PATH") {
 		t.Errorf("uninstalled codex linked row missing:\n%s", out)
 	}
@@ -1345,7 +1393,7 @@ func TestShowViewProjectOnlyToolHint(t *testing.T) {
 	vc := plainListVC(t, cfg)
 	vc.st = ProjectStatus{Path: "/repo/.clau.toml", Trusted: true, Applied: true}
 	vc.projTools = map[string]bool{"kiro": true}
-	vc.toolInstalled["kiro"] = true
+	vc.installed["kiro"] = true
 	out := showOut(t, vc, "ko")
 	for _, want := range []string{
 		"o → ko",

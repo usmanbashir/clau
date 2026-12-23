@@ -21,7 +21,7 @@ func argvOf(cfg Config, res TokenResolution) []string {
 
 func TestDefaultConfigClaudeTool(t *testing.T) {
 	cl, ok := defaultConfig().Tools["claude"]
-	if !ok || cl.Name != "claude" || cl.Kind != kindClaude || !cl.Builtin ||
+	if !ok || cl.Name != "claude" || cl.Kind != kindClaude ||
 		cl.Prefix != "c" || cl.Command != "claude" || !cl.Enabled {
 		t.Fatalf("claude tool = %+v", cl)
 	}

@@ -137,6 +137,26 @@ func TestModelFindingsCodex(t *testing.T) {
 	}
 }
 
+// Digit-only commands ask default_model for each ladder level.
+func TestModelFindingsCodexDefaultModelLevels(t *testing.T) {
+	cfg := defaultConfig()
+	codex := cfg.Tools["codex"]
+	codex.DefaultModel = "gpt-5.5"
+	cfg.Tools["codex"] = codex
+	var calls []string
+	run := fakeRunner(map[string]string{"codex debug models": codexCatalogFixture}, &calls)
+	want := "warn codex: x5 asks gpt-5.5 for effort \"max\", which it doesn't list (low, medium, high, xhigh); Codex silently uses the model's default effort instead\n"
+	if got := findingText(modelFindings(cfg, run, onPathOnly("codex"))); got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+
+	codex.DefaultModel = "gpt-6.2-sol"
+	cfg.Tools["codex"] = codex
+	if got, want := findingText(modelFindings(cfg, run, onPathOnly("codex"))), "ok codex: model letters match codex's model list\n"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
 func TestModelFindingsAgy(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Tools["agy"].Models["h"] = ModelSpec{Model: "gemini-4-hydrogen", Efforts: true}
@@ -177,6 +197,20 @@ func TestModelFindingsAgy(t *testing.T) {
 	modelFindings(defaultConfig(), fakeRunner(nil, &calls), installed)
 	if len(calls) != 0 {
 		t.Errorf("probed with no letters: %q", calls)
+	}
+}
+
+// An empty list vouches for no letter, so it's skipped like a failed run.
+func TestModelFindingsAgyEmptyList(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Tools["agy"].Models["h"] = ModelSpec{Model: "gemini-4-hydrogen", Efforts: true}
+	var calls []string
+	for _, empty := range []string{"", " \n\t\n"} {
+		run := fakeRunner(map[string]string{"agy models": empty}, &calls)
+		got := findingText(modelFindings(cfg, run, onPathOnly("agy")))
+		if !strings.HasPrefix(got, "note agy: model check skipped; `agy models` failed") || strings.Count(got, "\n") != 1 {
+			t.Errorf("output %q: findings = %q, want the skip note alone", empty, got)
+		}
 	}
 }
 

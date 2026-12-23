@@ -718,6 +718,39 @@ func TestIntegrationLinkSkipsMissingCommand(t *testing.T) {
 	}
 }
 
+// TestIntegrationProfileWithMissingCommand: `clau link` skips a profile
+// whose own binary isn't installed, so list and show must not ask for
+// `clau link` there; they name the missing binary instead.
+func TestIntegrationProfileWithMissingCommand(t *testing.T) {
+	bin := buildClau(t)
+	cwd, state, linkDir := t.TempDir(), t.TempDir(), t.TempDir()
+	env := []string{"CLAU_NO_PROJECT=1"}
+	cfg := "[profiles.fork]\ncommand = \"claude-fork-not-here\"\n"
+	// --force so a command elsewhere on PATH can't make link skip one.
+	if out, err, _ := runInProject(t, bin, cwd, cfg, state, env, "link", "--force", "--dir", linkDir); err != nil {
+		t.Fatalf("link: %v\n%s", err, out)
+	}
+
+	out, err, _ := runInProject(t, bin, cwd, cfg, state, env, "list", "--dir", linkDir)
+	if err != nil {
+		t.Fatalf("list: %v\n%s", err, out)
+	}
+	if row := lineContaining(out, "fork"); strings.Contains(row, "run clau link") || !strings.Contains(row, "claude-fork-not-here not on PATH") {
+		t.Errorf("fork row = %q, want the missing binary and no link warning", row)
+	}
+	if footer := lineContaining(out, "commands linked"); !strings.HasPrefix(footer, "all ") {
+		t.Errorf("footer = %q, want every linkable command linked", footer)
+	}
+
+	out, err, _ = runInProject(t, bin, cwd, cfg, state, env, "show", "fork", "--dir", linkDir)
+	if err != nil {
+		t.Fatalf("show: %v\n%s", err, out)
+	}
+	if row := lineContaining(out, "  linked "); row != "  linked    no — claude-fork-not-here not on PATH" {
+		t.Errorf("show fork linked row = %q", row)
+	}
+}
+
 func TestIntegrationExtendsReachesLaunch(t *testing.T) {
 	bin := buildClau(t)
 	rec := runShortcut(t, bin, "clau", `
@@ -1032,5 +1065,58 @@ func TestIntegrationCompletionsReadConfig(t *testing.T) {
 	}
 	if !strings.Contains(out, "--tool claude") {
 		t.Errorf("fallback script lacks claude:\n%s", out)
+	}
+}
+
+// TestIntegrationCompletionsTools: a disabled tool, and a tool whose
+// command is missing with no link, get no completions; a tool whose
+// command isn't on PATH yet but whose bare prefix clau has linked keeps
+// them, since shells often generate the script before PATH is complete.
+func TestIntegrationCompletionsTools(t *testing.T) {
+	bin := buildClau(t)
+	self, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	linkDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// claude's bare prefix is linked; so is codex's, but codex is disabled.
+	for _, name := range []string{"c", "x"} {
+		if err := writeLink(runtime.GOOS, linkDir, name, self); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := `
+[tools.claude]
+command = "claude-not-installed"
+[tools.codex]
+enabled = false
+[tools.pi]
+command = "pi-not-installed"
+prefix = "p"
+model_flag = "--model"
+`
+	cmd, _ := shortcutCmd(t, bin, "clau", cfg, "completions", "fish")
+	// Only the fakes are installed, whatever this machine has, and the
+	// default link dir is the temp home's.
+	cmd.Env = append(cmd.Env, "PATH="+fakeClaudeDir, "HOME="+home, "USERPROFILE="+home)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("completions: %v\n%s", err, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"--tool claude", "--tool agy"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("script lacks %q:\n%s", want, out)
+		}
+	}
+	for _, absent := range []string{"--tool codex", "--tool pi"} {
+		if strings.Contains(out, absent) {
+			t.Errorf("script has %q:\n%s", absent, out)
+		}
 	}
 }

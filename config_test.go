@@ -493,13 +493,13 @@ model = "gemma4:12b"
 func TestDefaultConfigBuiltinTools(t *testing.T) {
 	cfg := defaultConfig()
 	codex := cfg.Tools["codex"]
-	if codex.Name != "codex" || codex.Kind != kindCodex || !codex.Builtin ||
+	if codex.Name != "codex" || codex.Kind != kindCodex ||
 		codex.Prefix != "x" || codex.Command != "codex" || !codex.Enabled ||
 		codex.ModelFlag != nil || codex.EffortFlag != nil || codex.Args != nil {
 		t.Errorf("codex tool = %+v", codex)
 	}
 	agy := cfg.Tools["agy"]
-	if agy.Name != "agy" || agy.Kind != kindFlag || !agy.Builtin ||
+	if agy.Name != "agy" || agy.Kind != kindFlag ||
 		agy.Prefix != "a" || agy.Command != "agy" || !agy.Enabled ||
 		!reflect.DeepEqual(agy.ModelFlag, []string{"--model"}) ||
 		!reflect.DeepEqual(agy.EffortFlag, []string{"--effort"}) || agy.Args != nil {
@@ -561,7 +561,7 @@ o = "anthropic/claude-opus-5-5"
 	}
 
 	pi, ok := cfg.Tools["pi"]
-	if !ok || pi.Name != "pi" || pi.Kind != kindFlag || pi.Builtin ||
+	if !ok || pi.Name != "pi" || pi.Kind != kindFlag ||
 		pi.Prefix != "p" || pi.Command != "pi" || !pi.Enabled {
 		t.Errorf("pi tool = %+v", pi)
 	}
@@ -617,6 +617,47 @@ func TestLoadConfigRejectsBadTools(t *testing.T) {
 				t.Errorf("err = %v, want mention of %q", err, c.wantErr)
 			}
 		})
+	}
+}
+
+// A tool without an effort_flag would drop an effort at launch without a
+// word, so a profile's effort (its own or its base's) or an efforts
+// table on one is a load error, in any layer.
+func TestLoadConfigRejectsEffortWithoutEffortFlag(t *testing.T) {
+	const nef = "[tools.nef]\nprefix = \"n\"\nmodel_flag = \"--model\"\n"
+	const profileErr = `tool "nef" takes no effort (no effort_flag); profile "r" sets effort "high"`
+	for _, c := range []struct{ name, body, wantErr string }{
+		{"own effort", nef + "[tools.nef.profiles.r]\neffort = \"high\"\n", profileErr},
+		{"inherited effort", "[bases.b]\neffort = \"high\"\n" + nef + "[tools.nef.profiles.r]\nextends = \"b\"\n", profileErr},
+		{"efforts table", nef + "[tools.nef.efforts]\n1 = \"low\"\n",
+			`tool "nef" takes no effort (no effort_flag); remove [tools.nef.efforts]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := loadConfig(writeConfig(t, c.body))
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("err = %v, want mention of %q", err, c.wantErr)
+			}
+		})
+	}
+
+	base, err := loadConfig(writeConfig(t, nef))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyConfigData(base, "proj", []byte("[tools.nef.profiles.r]\neffort = \"high\"\n"), true); err == nil || !strings.Contains(err.Error(), profileErr) {
+		t.Errorf("project layer: err = %v, want mention of %q", err, profileErr)
+	}
+
+	for _, body := range []string{
+		"[profiles.r]\neffort = \"high\"\n",
+		"[tools.codex.efforts]\n6 = \"ultra\"\n[tools.codex.profiles.r]\neffort = \"high\"\n",
+		"[tools.agy.efforts]\n6 = \"max\"\n[tools.agy.profiles.r]\neffort = \"high\"\n",
+		nef + "effort_flag = \"--effort\"\n[tools.nef.efforts]\n1 = \"low\"\n[tools.nef.profiles.r]\neffort = \"high\"\n",
+		nef + "[tools.nef.efforts]\n[tools.nef.profiles.r]\nmodel = \"m1\"\n",
+	} {
+		if _, err := loadConfig(writeConfig(t, body)); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -91,8 +92,8 @@ type viewContext struct {
 	goos          string
 	proj          projectDecl
 	projTools     map[string]bool // tools that only the project file defines
-	globalCmds    map[string]bool // prefix+token for every token of the global config's enabled, installed tools (no bare prefixes)
-	toolInstalled map[string]bool // tool name → its command is on PATH
+	globalCmds    map[string]bool // the commands `clau link` makes from the global config (tokenCommands)
+	installed     map[string]bool // command → on PATH, for every tool's and profile's binary
 	pal           palette
 }
 
@@ -247,11 +248,12 @@ func renderSection(header string, rows []listRowV, pal palette) []string {
 }
 
 // tokenCommands is the set of commands `clau link` makes for cfg's
-// tokens, bare prefixes aside, for the tools installed accepts.
-func tokenCommands(cfg Config, installed func(tool string) bool) map[string]bool {
+// tokens, bare prefixes aside: those whose own binary (a profile's, else
+// the tool's) installed accepts, as syncLinks checks them.
+func tokenCommands(cfg Config, installed func(command string) bool) map[string]bool {
 	cmds := map[string]bool{}
 	for _, e := range linkEntries(cfg) {
-		if e.Name != cfg.Tools[e.Tool].Prefix && installed(e.Tool) {
+		if e.Name != cfg.Tools[e.Tool].Prefix && installed(e.Command) {
 			cmds[e.Name] = true
 		}
 	}
@@ -260,8 +262,8 @@ func tokenCommands(cfg Config, installed func(tool string) bool) map[string]bool
 
 // footerLine summarizes link health: linkable commands are the whole
 // global command set (what `clau link` creates and prunes, whether or not
-// the project layer still exposes them); effective commands of installed
-// tools outside that set are project-only.
+// the project layer still exposes them); effective commands with an
+// installed binary outside that set are project-only.
 func footerLine(vc viewContext) string {
 	linkable, linked, projectOnly := 0, 0, 0
 	for c := range vc.globalCmds {
@@ -270,7 +272,7 @@ func footerLine(vc viewContext) string {
 			linked++
 		}
 	}
-	for c := range tokenCommands(vc.cfg, func(tool string) bool { return vc.toolInstalled[tool] }) {
+	for c := range tokenCommands(vc.cfg, func(command string) bool { return vc.installed[command] }) {
 		if !vc.globalCmds[c] {
 			projectOnly++
 		}
@@ -327,7 +329,7 @@ func toolGroup(vc viewContext, name string) []string {
 	switch {
 	case !t.Enabled:
 		return []string{pal.dim + head + " · disabled" + pal.reset}
-	case !vc.toolInstalled[name]:
+	case !vc.installed[t.Command]:
 		return []string{pal.dim + head + " · not installed (" + t.Command + " not on PATH)" + pal.reset}
 	}
 	heading := pal.bold + name + pal.reset + pal.dim + " · prefix " + t.Prefix
@@ -377,10 +379,15 @@ func toolGroup(vc viewContext, name string) []string {
 		sort.Strings(names)
 		var rows []listRowV
 		for _, pname := range names {
+			p := t.Profiles[pname]
+			hint := vc.launchHint(name, pname)
+			if p.Command != "" && !vc.installed[p.Command] {
+				hint = p.Command + " not on PATH" // link skips it, and it can't launch
+			}
 			rows = append(rows, listRowV{
 				token: pname,
-				cell:  profileCell(t.Profiles[pname], pal),
-				badges: rowBadges(vc.launchHint(name, pname), vc.tokenSource(name, pname) == "project",
+				cell:  profileCell(p, pal),
+				badges: rowBadges(hint, vc.tokenSource(name, pname) == "project",
 					vc.globalCmds[t.Prefix+pname], vc.linked(t.Prefix+pname), pal),
 			})
 		}
@@ -519,13 +526,14 @@ func showView(vc viewContext, arg string) ([]string, error) {
 	out = append(out, row("source", src))
 
 	linkPath := filepath.Join(vc.dir, linkFileName(command, vc.goos))
+	exe := cmp.Or(res.Command, t.Command)
 	switch {
 	case isOwned(linkPath, vc.clauPath):
 		out = append(out, row("linked", "yes → "+contractHome(linkPath)))
 	case !t.Enabled: // link skips it, and its commands can't launch
 		out = append(out, row("linked", "no "+pal.dim+"— "+t.Name+" is disabled"+pal.reset))
-	case !vc.toolInstalled[t.Name]:
-		out = append(out, row("linked", "no "+pal.dim+"— "+t.Command+" not on PATH"+pal.reset))
+	case !vc.installed[exe]:
+		out = append(out, row("linked", "no "+pal.dim+"— "+exe+" not on PATH"+pal.reset))
 	case vc.globalCmds[command]:
 		out = append(out, row("linked", "no "+pal.yellow+"— run clau link"+pal.reset))
 	default:
@@ -658,14 +666,17 @@ func newViewContext(cfg Config, st ProjectStatus, dir string) viewContext {
 		}
 		return found[command]
 	}
-	vc.toolInstalled = map[string]bool{}
-	for name, t := range cfg.Tools {
-		vc.toolInstalled[name] = installed(t.Command)
+	for _, t := range cfg.Tools {
+		installed(t.Command)
+		for _, p := range t.Profiles {
+			if p.Command != "" {
+				installed(p.Command)
+			}
+		}
 	}
-	// clau link checks the global config's command, so this does too.
-	vc.globalCmds = tokenCommands(globalCfg, func(tool string) bool {
-		return installed(globalCfg.Tools[tool].Command)
-	})
+	// clau link checks the global config's commands, so this does too.
+	vc.globalCmds = tokenCommands(globalCfg, installed)
+	vc.installed = found
 	return vc
 }
 
@@ -825,20 +836,20 @@ func codexStarterLetters(catalog []byte) []string {
 // name, as in gpt-6.2-sol, and captures the family.
 var codexFamilyRe = regexp.MustCompile(`(?:^|-)[0-9][^-]*-([a-z]+)$`)
 
-// seedCodexLetters asks Codex for its catalog, in the order doctor does:
-// the account's first, then the one built into the binary. source is the
-// command that answered, empty when neither gave any letters.
+// seedCodexLetters asks Codex for its catalog, in the order doctor does
+// (tryCodexCatalogs), moving on from a catalog that gives no letters.
+// source is the command that answered, empty when neither gave any.
 func seedCodexLetters(run runner) (letters []string, source string) {
-	for _, args := range [][]string{{"debug", "models"}, {"debug", "models", "--bundled"}} {
-		out, err := run("codex", args...)
-		if err != nil {
-			continue
+	args, err := tryCodexCatalogs("codex", run, func(out []byte) error {
+		if letters = codexStarterLetters(out); len(letters) == 0 {
+			return errors.New("no letters in the catalog")
 		}
-		if letters = codexStarterLetters(out); len(letters) > 0 {
-			return letters, "codex " + strings.Join(args, " ")
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, ""
 	}
-	return nil, ""
+	return letters, "codex " + strings.Join(args, " ")
 }
 
 func cmdInit(args []string) {
@@ -882,6 +893,7 @@ func doctorFindings(cfg Config, cfgErr error, dir, clauPath, goos string) []find
 	fs = append(fs, finding{"ok", fmt.Sprintf("config: %s", configPath())})
 	for _, name := range cfg.toolNames() {
 		fs = append(fs, commandFinding(cfg, name, dir, clauPath, goos))
+		fs = append(fs, profileCommandFindings(cfg, name)...)
 	}
 	if !dirOnPath(dir) {
 		fs = append(fs, finding{"warn", fmt.Sprintf("link dir %s is not on PATH", dir)})
@@ -958,6 +970,24 @@ func commandFinding(cfg Config, tool, dir, clauPath, goos string) finding {
 		return finding{"fail", missing + ", and 1 linked command launches it"}
 	}
 	return finding{"fail", fmt.Sprintf("%s, and %d linked commands launch it", missing, linked)}
+}
+
+// profileCommandFindings warns about tool's profiles whose own binary
+// isn't on PATH: `clau link` makes no command for them, and they can't
+// launch. A disabled tool's profiles can't launch anyway, so get none.
+func profileCommandFindings(cfg Config, tool string) []finding {
+	t := cfg.Tools[tool]
+	if !t.Enabled {
+		return nil
+	}
+	var fs []finding
+	for _, name := range sortedKeys(t.Profiles) {
+		// The tool's own binary is commandFinding's to report.
+		if c := t.Profiles[name].Command; c != "" && c != t.Command && !onPath(c) {
+			fs = append(fs, finding{"warn", fmt.Sprintf("%s profile %q: command %q not found on PATH", tool, name, c)})
+		}
+	}
+	return fs
 }
 
 // shadowFindings warns about tool's profiles that take over a grammar

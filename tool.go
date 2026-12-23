@@ -18,7 +18,6 @@ const (
 type Tool struct {
 	Name         string // the [tools.<name>] key
 	Kind         toolKind
-	Builtin      bool
 	Prefix       string // one lowercase letter
 	Command      string // binary to exec
 	Enabled      bool

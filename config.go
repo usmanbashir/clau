@@ -43,7 +43,7 @@ func defaultConfig() Config {
 		Bases: map[string]Profile{},
 		Tools: map[string]Tool{
 			"claude": {
-				Name: "claude", Kind: kindClaude, Builtin: true,
+				Name: "claude", Kind: kindClaude,
 				Prefix: "c", Command: "claude", Enabled: true,
 				Models: map[string]ModelSpec{
 					"o": {Model: "opus", Efforts: true},
@@ -54,12 +54,12 @@ func defaultConfig() Config {
 				Profiles: map[string]Profile{},
 			},
 			"codex": {
-				Name: "codex", Kind: kindCodex, Builtin: true,
+				Name: "codex", Kind: kindCodex,
 				Prefix: "x", Command: "codex", Enabled: true,
 				Models: map[string]ModelSpec{}, Profiles: map[string]Profile{},
 			},
 			"agy": {
-				Name: "agy", Kind: kindFlag, Builtin: true,
+				Name: "agy", Kind: kindFlag,
 				Prefix: "a", Command: "agy", Enabled: true,
 				Models: map[string]ModelSpec{}, Profiles: map[string]Profile{},
 				ModelFlag: []string{"--model"}, EffortFlag: []string{"--effort"},
@@ -291,7 +291,33 @@ func mergeLayer(cfg Config, md toml.MetaData, raw rawConfig, project bool) (Conf
 			return Config{}, fmt.Errorf("[tools.%s]: user tools need a model_flag", name)
 		}
 	}
+	if err := checkEfforts(cfg); err != nil {
+		return Config{}, err
+	}
 	return cfg, checkPrefixes(cfg)
+}
+
+// checkEfforts rejects an effort set for a tool that takes none: the
+// launch would drop it without a word. It runs on each merged layer, so
+// a project file adding such a profile is caught too.
+func checkEfforts(cfg Config) error {
+	for _, name := range cfg.toolNames() {
+		t := cfg.Tools[name]
+		if t.takesEffort() {
+			continue
+		}
+		why := fmt.Sprintf("tool %q takes no effort (no effort_flag)", name)
+		if len(t.Efforts) > 0 {
+			return fmt.Errorf("%s; remove [tools.%s.efforts]", why, name)
+		}
+		for _, pname := range sortedKeys(t.Profiles) {
+			// Effort is already flattened, so a base's counts too.
+			if effort := t.Profiles[pname].Effort; effort != "" {
+				return fmt.Errorf("%s; profile %q sets effort %q", why, pname, effort)
+			}
+		}
+	}
+	return nil
 }
 
 // checkOneSpelling rejects a file that sets one claude setting under both
