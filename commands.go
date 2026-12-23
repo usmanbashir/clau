@@ -60,7 +60,7 @@ func tokensOf(cfg Config, tool string) []string {
 	}
 	for letter, spec := range t.Models {
 		tokens = append(tokens, letter)
-		if spec.Efforts {
+		if spec.Efforts && t.takesEffort() {
 			for _, d := range digits {
 				tokens = append(tokens, letter+d)
 			}

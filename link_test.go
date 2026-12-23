@@ -32,6 +32,33 @@ func TestLinkNames(t *testing.T) {
 	}
 }
 
+// TestLinkNamesWithoutEffortFlag covers a tool that takes no effort:
+// its letters get no digit commands, since those could only fail.
+func TestLinkNamesWithoutEffortFlag(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `
+[tools.pi]
+prefix = "p"
+model_flag = "--model"
+[tools.pi.models]
+o = "anthropic/claude-opus-5-5"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(tokensOf(cfg, "pi"), " "); got != "o" {
+		t.Errorf("tokensOf(pi) = %q, want %q", got, "o")
+	}
+	var names []string
+	for _, e := range linkEntries(cfg) {
+		if e.Tool == "pi" {
+			names = append(names, e.Name)
+		}
+	}
+	if want := []string{"p", "po"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("pi commands = %v, want %v", names, want)
+	}
+}
+
 // onlyClaude turns off every tool but claude, for tests of Claude-only
 // behaviour written before other tools existed.
 func onlyClaude(cfg Config) Config {
